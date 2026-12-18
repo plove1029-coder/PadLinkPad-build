@@ -656,6 +656,7 @@ struct MusicCard: View {
                 .buttonStyle(.plain)
                 .accessibilityHint("소리 카드의 「듣기」를 켜요")
             }
+            Divider()
             NavigationLink(destination: MusicBrowser()) {
                 HStack(spacing: 12) {
                     Image(systemName: "magnifyingglass").font(.title3).foregroundStyle(.tint).frame(minWidth: 28).accessibilityHidden(true)

@@ -34,6 +34,7 @@ struct ContentView: View {
             }
             .background(Color(.systemGroupedBackground))
             .navigationTitle("PadLink")
+            .navigationBarTitleDisplayMode(.inline)
         }
         .sheet(isPresented: $showOnboarding, onDismiss: { onboarded = true; Permissions.shared.run() }) {
             OnboardingView { showOnboarding = false }

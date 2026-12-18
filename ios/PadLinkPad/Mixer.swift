@@ -95,7 +95,8 @@ struct MixerView: View {
                     }
                     .homeCard()
                 }
-                section("기기", mixer.rows.filter { $0.k != "app" })
+                section("전체", mixer.rows.filter { $0.k == "master" })
+                section("기기", mixer.rows.filter { $0.k != "app" && $0.k != "master" })
                 section("앱", mixer.rows.filter { $0.k == "app" })
                 if mixer.loaded {
                     Text("기기 줄은 「스피커로 쓰기」를 켠 기기만 나와요")
