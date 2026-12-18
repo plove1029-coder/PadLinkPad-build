@@ -1,0 +1,49 @@
+name: PadLinkPad
+options:
+  bundleIdPrefix: com.plove
+  deploymentTarget:
+    iOS: "15.0"
+targets:
+  PadLinkPad:
+    type: application
+    platform: iOS
+    sources: [PadLinkPad]
+    info:
+      path: PadLinkPad/Info.plist
+      properties:
+        CFBundleDisplayName: PadLink
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        UILaunchScreen: {}
+        UIRequiresFullScreen: false
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~iphone:
+          - UIInterfaceOrientationPortrait
+        CFBundleURLTypes:
+          - CFBundleURLName: com.plove.padlink
+            CFBundleURLSchemes: [padlink]
+        NSBluetoothAlwaysUsageDescription: 노트북 PadLink와 연결해 클립보드를 주고받습니다.
+        NSLocalNetworkUsageDescription: 같은 Wi-Fi의 노트북 PadLink와 사진·파일을 주고받습니다.
+        NSLocationWhenInUseUsageDescription: 노트북 PadLink 가까이 왔을 때 알려 드리려고 노트북 신호(비컨)를 확인합니다.
+        NSLocationAlwaysAndWhenInUseUsageDescription: 앱이 꺼져 있어도 노트북 PadLink 가까이 오면 알려 드리려고 노트북 신호(비컨)를 확인합니다. 위치를 기록하거나 보내지 않습니다.
+        NSPhotoLibraryUsageDescription: 스크린샷을 찍으면 바로 붙여넣을 수 있게 클립보드에 넣습니다. 다른 사진은 읽거나 보내지 않습니다.
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+        UIBackgroundModes:
+          - bluetooth-central
+          - audio
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.plove.padlink
+        TARGETED_DEVICE_FAMILY: "1,2"
+        MARKETING_VERSION: "1.33"
+        CURRENT_PROJECT_VERSION: "115"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        SWIFT_VERSION: "5.0"
+        CODE_SIGNING_ALLOWED: "NO"
+        CODE_SIGNING_REQUIRED: "NO"
+        CODE_SIGN_IDENTITY: ""

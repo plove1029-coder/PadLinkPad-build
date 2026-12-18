@@ -1,0 +1,86 @@
+import SwiftUI
+import UIKit
+
+
+struct NavStack<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        if #available(iOS 16, *) {
+            NavigationStack(root: content)
+        } else {
+            NavigationView(content: content).navigationViewStyle(.stack)
+        }
+    }
+}
+
+struct Labeled<Value: View>: View {
+    let title: String
+    @ViewBuilder let value: () -> Value
+
+    init(_ title: String, @ViewBuilder value: @escaping () -> Value) {
+        self.title = title
+        self.value = value
+    }
+
+    var body: some View {
+        if #available(iOS 16, *) {
+            LabeledContent(title, content: value)
+        } else {
+            HStack {
+                Text(title)
+                Spacer(minLength: 8)
+                value()
+            }
+        }
+    }
+}
+
+struct ShareTextButton: View {
+    let text: String
+
+    var body: some View {
+        if #available(iOS 16, *) {
+            ShareLink(item: text)
+        } else {
+            Button { UIPasteboard.general.string = text } label: { Image(systemName: "doc.on.doc") }
+                .accessibilityLabel("기록 복사")
+        }
+    }
+}
+
+extension View {
+    @ViewBuilder func groupedForm() -> some View {
+        if #available(iOS 16, *) { formStyle(.grouped) } else { self }
+    }
+
+    @ViewBuilder func replaceSymbolEffect() -> some View {
+        if #available(iOS 17, *) {
+            contentTransition(.symbolEffect(.replace, options: .speed(2.5)))
+        } else { self }
+    }
+
+    @ViewBuilder func bounceOnlyWhenScrollable() -> some View {
+        if #available(iOS 16.4, *) { scrollBounceBehavior(.basedOnSize) } else { self }
+    }
+
+    @ViewBuilder func hideSystemOverlays() -> some View {
+        if #available(iOS 16, *) {
+            persistentSystemOverlays(.hidden).defersSystemGestures(on: .all)
+        } else { self }
+    }
+
+    @ViewBuilder func autoHideHomeIndicator() -> some View {
+        if #available(iOS 16, *) { persistentSystemOverlays(.hidden) } else { self }
+    }
+
+    @ViewBuilder func keepPopover() -> some View {
+        if #available(iOS 16.4, *) { presentationCompactAdaptation(.popover) } else { self }
+    }
+
+    @ViewBuilder func softImpact(on trigger: Bool) -> some View {
+        if #available(iOS 17, *) {
+            sensoryFeedback(.impact(flexibility: .soft, intensity: 0.5), trigger: trigger) { _, now in now }
+        } else { self }
+    }
+}

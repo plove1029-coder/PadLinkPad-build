@@ -1,0 +1,1234 @@
+import CoreBluetooth
+import Network
+import UIKit
+import UserNotifications
+
+final class Link: NSObject, ObservableObject {
+    static let serviceUUID = CBUUID(string: "6E1A0001-5C3B-4F7A-9D2E-8B4C2A7F1D10")
+    static let pipeUUID = CBUUID(string: "6E1A0002-5C3B-4F7A-9D2E-8B4C2A7F1D10")
+    static let typeHello: UInt8 = 1, typeClipboard: UInt8 = 2, typeEvent: UInt8 = 3,
+        typeImage: UInt8 = 4, typeLan: UInt8 = 5, typeFile: UInt8 = 6, typeLock: UInt8 = 7,
+        typeDiag: UInt8 = 8,
+        typePiece: UInt8 = 9, typeAsk: UInt8 = 10, typeStart: UInt8 = 11, typeResult: UInt8 = 12
+    static weak var shared: Link?
+    private static let first: UInt8 = 1, last: UInt8 = 2
+
+    enum Phase { case starting, searching, connecting, connected, noService, btOff, btDenied, needsPairing }
+
+    @Published var status = "시작 중"
+    @Published var connected = false {
+        didSet { if !connected { classicOk = true } }
+    }
+    @Published var classicOk = true {
+        didSet { if classicOk { classicRetrying = false } }
+    }
+    @Published var classicRetrying = false
+    @Published var phase = Phase.starting
+    @Published var deviceName = ""
+    @Published var wifi = LanReach.unknown
+    @Published var hidOk = true
+    @Published var laptopKnown = LanClient.shared.ready
+    private var probing = false
+    private var wifiDiagPending = false
+    private var wifiDiagSent = false
+    fileprivate var lockObservers: [NSObjectProtocol] = []
+    static func label(_ p: CBPeripheral) -> String { "\(p.name ?? "노트북") [LE]" }
+
+    private var central: CBCentralManager!
+    private var peripheral: CBPeripheral?
+    private var pipe: CBCharacteristic?
+    private var rxType: UInt8 = 0
+    private var rx = Data()
+
+    private var lastChange = UIPasteboard.general.changeCount
+    private var lastFromLaptop: String?
+    private var timer: Timer?
+
+    let lanMode: Bool
+    private var lanUp = false
+    private var bleUp = false
+    private let me: String
+
+    init(lan: Bool = false) {
+        lanMode = lan
+        me = lan ? "아이폰" : "아이패드"
+        super.init()
+        Link.shared = self
+        if CBManager.authorization != .notDetermined { startBluetooth() }
+        let nc = NotificationCenter.default
+        nc.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            guard let self else { return }
+            if self.lanMode, !self.lanUp { self.restartLan() }
+            self.retryPending()
+            self.checkWifi()
+        }
+        LanClient.shared.onReach = { [weak self] r in
+            DispatchQueue.main.async {
+                guard let self, self.connected else { return }
+                if self.wifi != r { event("Wi-Fi 상태: \(r)") }
+                self.wifi = r
+                self.diagnoseWifi(r)
+            }
+        }
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            let vpn = path.usesInterfaceType(.other)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if self.lastVpn != vpn { event("네트워크 바뀜: VPN \(vpn ? "있음" : "없음")") }
+                self.lastVpn = vpn
+                if path.status == .satisfied, !vpn { self.retryPending() }
+                self.checkWifi()
+            }
+        }
+        pathMonitor.start(queue: DispatchQueue(label: "padlink.path"))
+        timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            self?.checkPasteboard()
+            self?.checkLanAlive()
+        }
+        if lan { startLan() }
+    }
+
+    func startBluetooth() {
+        guard central == nil else { return }
+        central = CBCentralManager(delegate: self, queue: nil)
+    }
+
+    func checkWifi() {
+        guard !lanMode, connected, LanClient.shared.ready, !probing else { return }
+        probing = true
+        if wifi != .ok { wifi = .checking }
+        Task {
+            await LanClient.shared.probe()
+            await MainActor.run { self.probing = false }
+        }
+    }
+
+    private func diagnoseWifi(_ r: LanReach) {
+        guard !lanMode else { return }
+        guard let _ = r.diagCode else { wifiDiagSent = false; return }
+        guard !wifiDiagPending, !wifiDiagSent else { return }
+        wifiDiagPending = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in
+            guard let self else { return }
+            guard self.connected else { self.wifiDiagPending = false; return }
+            Task {
+                await LanClient.shared.probe()
+                await MainActor.run {
+                    self.wifiDiagPending = false
+                    guard self.connected, let code = self.wifi.diagCode else { return }
+                    self.wifiDiagSent = true
+                    event("Wi-Fi 계속 안 닿음: \(code)")
+                    self.send(type: Self.typeDiag, text: "wifi \(code)")
+                }
+            }
+        }
+    }
+
+    private func setStatus(_ s: String, _ phase: Phase) {
+        DispatchQueue.main.async { self.status = s; self.phase = phase }
+        log(s)
+    }
+
+    private var blePhase = Phase.starting
+    private func bleStatus(_ s: String, _ phase: Phase) {
+        blePhase = phase
+        if lanMode { log("블루투스: \(s)"); return }
+        setStatus(s, phase)
+    }
+
+    private func setBle(_ up: Bool, name: String = "") {
+        bleUp = up
+        if !lanMode { connected = up; return }
+        let was = connected
+        connected = lanUp || up
+        guard !lanUp else { return }
+        if up {
+            deviceName = LanClient.shared.laptopName.isEmpty ? name : LanClient.shared.laptopName
+            setStatus("블루투스로 연결됨 — Wi-Fi로는 노트북에 안 닿음", .connected)
+            if !was { retryPending() }
+        } else if was {
+            setStatus("연결 끊김 — 다시 찾는 중", .searching)
+        }
+    }
+
+    func retryClassic() {
+        guard !classicRetrying else { return }
+        event("일반 블루투스 다시 연결 누름")
+        classicRetrying = true
+        send(type: Self.typeDiag, text: "classic retry")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in self?.classicRetrying = false }
+    }
+
+    func reconnect() {
+        if lanMode {
+            restartLan()
+            if !bleUp, central != nil, central.state == .poweredOn { pairingPaused = false; failsBeforeReady = 0; find() }
+            return
+        }
+        guard central != nil, central.state == .poweredOn else { return }
+        pairingPaused = false
+        failsBeforeReady = 0
+        if let p = peripheral, p.state != .disconnected {
+            central.cancelPeripheralConnection(p)
+            return
+        }
+        find()
+    }
+
+    private var retryScheduled = false
+
+    private var failsBeforeReady = 0
+    private var pairingPaused = false
+
+    private static func isPairingError(_ e: Error?) -> Bool {
+        guard let e = e as NSError? else { return false }
+        if e.domain == CBATTErrorDomain {
+            return e.code == CBATTError.insufficientAuthentication.rawValue || e.code == CBATTError.insufficientEncryption.rawValue
+        }
+        if e.domain == CBErrorDomain {
+            return e.code == CBError.peerRemovedPairingInformation.rawValue || e.code == CBError.encryptionTimedOut.rawValue
+        }
+        return false
+    }
+
+    private func failedBeforeReady(_ e: Error?) -> Bool {
+        failsBeforeReady += 1
+        guard Self.isPairingError(e) || failsBeforeReady >= 2 else { return false }
+        pairingPaused = true
+        event("페어링 안 돼 자동 연결 멈춤(\(failsBeforeReady)번, \(e?.localizedDescription ?? "오류 없음"))")
+        bleStatus("노트북과 페어링이 필요해요", .needsPairing)
+        return true
+    }
+
+    private func scheduleFind(after seconds: Double) {
+        guard !retryScheduled, !pairingPaused else { return }
+        retryScheduled = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {
+            self.retryScheduled = false
+            guard !self.bleUp, self.central != nil, self.central.state == .poweredOn else { return }
+            self.find()
+        }
+    }
+
+    private func find() {
+        let known = central.retrieveConnectedPeripherals(withServices: [Self.serviceUUID])
+        if let p = known.first {
+            log("시스템에 연결된 노트북 발견: \(p.name ?? "이름 없음")")
+            use(p)
+        } else {
+            bleStatus("노트북 찾는 중 (노트북에서 PadLink가 켜져 있는지 확인)", .searching)
+            central.scanForPeripherals(withServices: [Self.serviceUUID])
+        }
+    }
+
+    private func use(_ p: CBPeripheral) {
+        central.stopScan()
+        peripheral = p
+        p.delegate = self
+        bleStatus("연결 중: \(Self.label(p))", .connecting)
+        central.connect(p)
+    }
+
+
+    func send(type: UInt8, text: String) {
+        if lanMode, let s = lanSend {
+            let body = Data(text.utf8)
+            var f = Data([type])
+            withUnsafeBytes(of: UInt32(body.count).bigEndian) { f.append(contentsOf: $0) }
+            f.append(body)
+            s(f)
+            return
+        }
+        sendBle(type: type, text: text)
+    }
+
+    private func sendBle(type: UInt8, text: String) {
+        guard let p = peripheral, let c = pipe else {
+            if type != Self.typeEvent { log("연결 안 됨 — 못 보냄") }
+            return
+        }
+        let data = Data(text.utf8)
+        let chunk = max(20, min(p.maximumWriteValueLength(for: .withResponse), 500)) - 2
+        var off = 0
+        repeat {
+            let n = min(chunk, data.count - off)
+            var flags: UInt8 = 0
+            if off == 0 { flags |= Self.first }
+            if off + n >= data.count { flags |= Self.last }
+            var frame = Data([type, flags])
+            frame.append(data.subdata(in: off..<(off + n)))
+            p.writeValue(frame, for: c, type: .withResponse)
+            off += n
+        } while off < data.count
+    }
+
+    func sendPasteboardNow() {
+        if let m = pasteboardMedia() {
+            lastChange = UIPasteboard.general.changeCount
+            sendPasteboardMedia(m)
+            return
+        }
+        if UIPasteboard.general.hasImages {
+            lastChange = UIPasteboard.general.changeCount
+            sendPasteboardImage(background: false)
+            return
+        }
+        guard let s = UIPasteboard.general.string, !s.isEmpty else { log("\(me) 클립보드에 글이 없음"); return }
+        lastChange = UIPasteboard.general.changeCount
+        send(type: Self.typeClipboard, text: s)
+        log("\(me) 클립보드 보냄(\(s.count)자)")
+        activity("클립보드 글 보냄 (\(s.count)자)")
+    }
+
+    private var unlockedAt = Date.distantPast
+    private var unlockObserver: NSObjectProtocol?
+
+    private func checkPasteboard() {
+        if unlockObserver == nil {
+            unlockObserver = NotificationCenter.default.addObserver(
+                forName: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil, queue: .main) { [weak self] _ in
+                self?.unlockedAt = Date()
+            }
+        }
+        guard UIApplication.shared.isProtectedDataAvailable else { return }
+        guard Permissions.shared.done else { return }
+        let pb = UIPasteboard.general
+        guard pb.changeCount != lastChange else { return }
+        if Date().timeIntervalSince(unlockedAt) < 3 {
+            log("잠금 해제 직후 클립보드 번호 변화(\(lastChange) → \(pb.changeCount)) — 읽지 않음")
+            lastChange = pb.changeCount
+            return
+        }
+        lastChange = pb.changeCount
+        guard connected else { return }
+        let bg = UIApplication.shared.applicationState != .active
+        let types = pb.types
+        if types.contains("com.apple.is-remote-clipboard") {
+            event("\(me) 클립보드: 다른 기기에서 온 것이라 안 읽음")
+            return
+        }
+        event("\(me) 클립보드 바뀜: \(types.prefix(6).joined(separator: " "))")
+        if mediaSending { event("\(me) 클립보드 바뀜 — 사진·영상 보내는 중이라 넘김"); return }
+        if let m = pasteboardMedia() { sendPasteboardMedia(m); return }
+        if pb.hasImages { sendPasteboardImage(background: bg); return }
+        guard pb.hasStrings else { return }
+        guard let s = pb.string else {
+            event("\(me) 클립보드를 읽지 못함(\(Self.appState())) — 설정 > PadLink > 다른 앱에서 붙여넣기 > 허용")
+            return
+        }
+        if bg { log("뒤에서 \(me) 클립보드 읽음") }
+        guard !s.isEmpty, s != lastFromLaptop else { return }
+        send(type: Self.typeClipboard, text: s)
+        log("\(me) 클립보드 보냄(\(s.count)자)")
+        activity("클립보드 글 보냄 (\(s.count)자)")
+    }
+
+
+    private func pasteboardImageData() -> Data? {
+        let pb = UIPasteboard.general
+        for t in ["public.png", "public.jpeg"] {
+            if let d = pb.data(forPasteboardType: t) { return d }
+        }
+        return pb.image?.pngData()
+    }
+
+    private static let movieType = "public.movie"
+
+    private func pasteboardMedia() -> [NSItemProvider]? {
+        let pb = UIPasteboard.general
+        guard pb.numberOfItems > 1 || !(pb.hasStrings || pb.hasImages) else { return nil }
+        let ps = pb.itemProviders
+        let media = ps.filter { $0.hasItemConformingToTypeIdentifier(Self.movieType) || $0.hasItemConformingToTypeIdentifier("public.image") }
+        guard !media.isEmpty, media.count > 1 || media.contains(where: { $0.hasItemConformingToTypeIdentifier(Self.movieType) }) else { return nil }
+        return Array(media.prefix(100))
+    }
+
+    private static func exportItem(_ p: NSItemProvider, to dir: URL, index: Int) async -> URL? {
+        await withCheckedContinuation { (cont: CheckedContinuation<URL?, Never>) in
+            if p.hasItemConformingToTypeIdentifier(movieType) {
+                p.loadFileRepresentation(forTypeIdentifier: movieType) { url, _ in
+                    guard let url else { cont.resume(returning: nil); return }
+                    let ext = url.pathExtension.isEmpty ? "mov" : url.pathExtension.lowercased()
+                    let dst = dir.appendingPathComponent("\(index).\(ext)")
+                    do { try FileManager.default.copyItem(at: url, to: dst); cont.resume(returning: dst) }
+                    catch { cont.resume(returning: nil) }
+                }
+                return
+            }
+            let direct = ["public.jpeg", "public.png"].first { p.registeredTypeIdentifiers.contains($0) }
+            p.loadDataRepresentation(forTypeIdentifier: direct ?? "public.image") { data, _ in
+                let out = direct == nil ? data.flatMap { UIImage(data: $0)?.jpegData(compressionQuality: 0.92) } : data
+                guard let d = out else { cont.resume(returning: nil); return }
+                let dst = dir.appendingPathComponent("\(index).\(direct == "public.png" ? "png" : "jpg")")
+                do { try d.write(to: dst); cont.resume(returning: dst) } catch { cont.resume(returning: nil) }
+            }
+        }
+    }
+
+    private static func mediaText(_ files: [URL]) -> String {
+        let v = files.filter { !["jpg", "png"].contains($0.pathExtension) }.count
+        let p = files.count - v
+        return [p > 0 ? "사진 \(p)장" : nil, v > 0 ? "영상 \(v)개" : nil].compactMap { $0 }.joined(separator: "·")
+    }
+
+    private var mediaSending = false
+
+    private func sendPasteboardMedia(_ providers: [NSItemProvider]) {
+        mediaSending = true
+        Task {
+            defer { Task { @MainActor in self.mediaSending = false } }
+            let bt = await BackgroundTime("사진·영상 보내기")
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent("clip-" + UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: dir) }
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            var files: [URL] = []
+            for (i, p) in providers.enumerated() {
+                if let u = await Self.exportItem(p, to: dir, index: i + 1) { files.append(u) }
+            }
+            guard !files.isEmpty else {
+                event("\(self.me) 클립보드 사진·영상을 읽지 못함(\(providers.count)개)")
+                activity("클립보드를 읽지 못했어요 — 설정 › PadLink › 다른 앱에서 붙여넣기 › 허용", error: true)
+                await bt.end()
+                return
+            }
+            let sizes = files.map { ((try? FileManager.default.attributesOfItem(atPath: $0.path)[.size]) as? NSNumber)?.int64Value ?? 0 }
+            let total = sizes.reduce(0, +)
+            let list = zip(sizes, files).map { "\($0).\($1.pathExtension)" }.joined(separator: ",")
+            let what = Self.mediaText(files), kb = total / 1024
+            event("\(what) 보내기 시작(\(kb)KB, \(Self.appState()))")
+            do {
+                try await LanClient.shared.request("PUTM \(total) \(list)", body: .files(files))
+                event("\(self.me) \(what) 보냄(\(kb)KB)")
+                activity("\(what) 보냄 (\(kb)KB)")
+            } catch {
+                event("\(what) 보내기 실패(\(Self.appState())): \(error.localizedDescription)")
+                activity(Self.failText("보내지 못했어요(\(what))", error), error: true)
+            }
+            await bt.end()
+        }
+    }
+
+    private func sendPasteboardImage(background bg: Bool) {
+        guard let d = pasteboardImageData() else {
+            event("\(me) 클립보드 사진을 읽지 못함\(bg ? "(뒤에 있을 때)" : "") — 설정 > PadLink > 다른 앱에서 붙여넣기 > 허용")
+            activity("클립보드를 읽지 못했어요 — 설정 › PadLink › 다른 앱에서 붙여넣기 › 허용", error: true)
+            return
+        }
+        guard wifiFirst || !bleCarry else { bleSendImage(d); return }
+        Task {
+            let bt = await BackgroundTime("사진 보내기")
+            event("사진 보내기 시작(\(d.count / 1024)KB, \(Self.appState()))")
+            do {
+                try await LanClient.shared.request("PUT \(d.count)", body: .data(d))
+                event("\(self.me) 사진 보냄(\(d.count / 1024)KB)")
+                activity("사진 보냄 (\(d.count / 1024)KB)")
+            } catch {
+                event("사진 보내기 실패(\(Self.appState())): \(error.localizedDescription)")
+                if await MainActor.run(body: { self.bleCarry && self.bleReady }) {
+                    await MainActor.run { self.bleSendImage(d) }
+                } else {
+                    activity(Self.failText("사진을 보내지 못했어요", error), error: true)
+                }
+            }
+            await bt.end()
+        }
+    }
+
+    private func receiveImage(id: Int) {
+        guard wifiFirst || !bleCarry else { askBle("img", id); return }
+        Task {
+            let bt = await BackgroundTime("사진 받기")
+            event("사진 받기 시작(\(id), \(Self.appState()))")
+            do {
+                let d = try await LanClient.shared.fetch("GET \(id)")
+                await MainActor.run {
+                    UIPasteboard.general.setItems([["public.png": d]], options: [.localOnly: true])
+                    self.lastChange = UIPasteboard.general.changeCount
+                }
+                await MainActor.run { if self.pendingImage == id { self.pendingImage = nil } }
+                event("노트북 사진 받음(\(d.count / 1024)KB)")
+                activity("사진 받음 (\(d.count / 1024)KB) — 붙여넣을 수 있어요")
+            } catch {
+                if await MainActor.run(body: { self.bleCarry && self.bleReady }) {
+                    event("Wi-Fi로 사진 못 받음(\(error.localizedDescription)) — 블루투스로")
+                    await MainActor.run { self.askBle("img", id) }
+                    await bt.end()
+                    return
+                }
+                activity(Self.failText("사진을 받지 못했어요", error), error: true)
+                await MainActor.run { self.pendingImage = id }
+                event("노트북 사진 받기 실패(\(Self.appState())): \(error.localizedDescription) — 앞으로 열거나 VPN을 끄면 다시 받음")
+                if case LanError.blocked = error { postNotice("노트북 사진을 못 받았어요 — LocalDevVPN을 끄거나 로컬 네트워크 권한을 켜면 바로 받아요") }
+            }
+            await bt.end()
+        }
+    }
+
+
+    private struct PendingFile { let id: Int; let name: String; let size: Int64 }
+    private var pendingImage: Int?
+    private var pendingFiles: [PendingFile] = []
+    private let pathMonitor = NWPathMonitor()
+    private var lastVpn: Bool?
+
+    private func retryPending() {
+        if let id = pendingImage {
+            pendingImage = nil
+            event("못 받은 사진 다시 받기")
+            receiveImage(id: id)
+        }
+        let files = pendingFiles
+        pendingFiles = []
+        for f in files {
+            event("못 받은 파일 다시 받기: \(f.name)")
+            receiveFile(id: f.id, name: f.name, size: f.size)
+        }
+    }
+
+    static func appState() -> String {
+        let run = { () -> String in
+            switch UIApplication.shared.applicationState {
+            case .active: return "앞"
+            case .inactive: return "비활성"
+            case .background: return "뒤, \(Int(min(UIApplication.shared.backgroundTimeRemaining, 9999)))초 남음"
+            @unknown default: return "?"
+            }
+        }
+        return Thread.isMainThread ? run() : DispatchQueue.main.sync(execute: run)
+    }
+
+    private func receiveFile(id: Int, name: String, size: Int64) {
+        let place = lanMode ? "나의 iPhone" : "나의 iPad"
+        let pf = PendingFile(id: id, name: name, size: size)
+        guard wifiFirst || !bleCarry else { askBle("file", id, file: pf); return }
+        Task {
+            let bt = await BackgroundTime("파일 받기")
+            let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            let url = Self.unique(dir.appendingPathComponent(Self.safeName(name)))
+            do {
+                FileManager.default.createFile(atPath: url.path, contents: nil)
+                let h = try FileHandle(forWritingTo: url)
+                defer { try? h.close() }
+                event("파일 받기 시작: \(url.lastPathComponent)(\(size / 1024)KB, \(Self.appState()))")
+                try await LanClient.shared.request("GETF \(id)") { try h.write(contentsOf: $0) }
+                event("파일 받음: \(url.lastPathComponent) — 「파일」 앱 › \(place) › PadLink")
+                activity("파일 받음: \(url.lastPathComponent) — 「파일」 앱 › PadLink")
+                await MainActor.run {
+                    if UIApplication.shared.applicationState != .active {
+                        postNotice("파일 받음: \(url.lastPathComponent)")
+                    }
+                }
+            } catch {
+                try? FileManager.default.removeItem(at: url)
+                if await MainActor.run(body: { self.bleCarry && self.bleReady }) {
+                    event("Wi-Fi로 파일 못 받음(\(name), \(error.localizedDescription)) — 블루투스로")
+                    await MainActor.run { self.askBle("file", id, file: pf) }
+                    await bt.end()
+                    return
+                }
+                activity(Self.failText("파일을 받지 못했어요(\(name))", error), error: true)
+                await MainActor.run { self.pendingFiles.append(PendingFile(id: id, name: name, size: size)) }
+                event("파일 받기 실패(\(name), \(Self.appState())): \(error.localizedDescription) — 앞으로 열거나 VPN을 끄면 다시 받음")
+                if case LanError.blocked = error { postNotice("파일(\(name))을 못 받았어요 — LocalDevVPN을 끄거나 로컬 네트워크 권한을 켜면 바로 받아요") }
+            }
+            await bt.end()
+        }
+    }
+
+    func sendFile(_ url: URL) {
+        let tryWifi = wifiFirst || !bleCarry
+        Task {
+            let bt = await BackgroundTime("파일 보내기")
+            let access = url.startAccessingSecurityScopedResource()
+            defer { if access { url.stopAccessingSecurityScopedResource() } }
+            do {
+                guard tryWifi else { throw LanError.unreachable }
+                let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
+                let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+                let name = Data(url.lastPathComponent.utf8).base64EncodedString()
+                event("파일 보내기 시작: \(url.lastPathComponent)(\(size / 1024)KB, \(Self.appState()))")
+                try await LanClient.shared.request("PUTF \(size) \(name)", body: .file(url, size))
+                event("노트북으로 파일 보냄: \(url.lastPathComponent) (노트북 다운로드 › PadLink)")
+                activity("파일 보냄: \(url.lastPathComponent)")
+            } catch {
+                if tryWifi { event("파일 보내기 실패(\(url.lastPathComponent)): \(error.localizedDescription)") }
+                if await MainActor.run(body: { self.bleCarry && self.bleReady }) {
+                    let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("ble-" + UUID().uuidString)
+                    do {
+                        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+                        let copy = tmp.appendingPathComponent(url.lastPathComponent)
+                        try FileManager.default.copyItem(at: url, to: copy)
+                        await MainActor.run { self.bleSendFile(copy, cleanup: tmp) }
+                    } catch {
+                        try? FileManager.default.removeItem(at: tmp)
+                        activity("파일을 보내지 못했어요(\(url.lastPathComponent)) — 파일을 읽지 못함", error: true)
+                    }
+                } else {
+                    activity(Self.failText("파일을 보내지 못했어요(\(url.lastPathComponent))", error), error: true)
+                }
+            }
+            await bt.end()
+        }
+    }
+
+    private static func failText(_ what: String, _ error: Error) -> String {
+        if case LanError.blocked = error {
+            return "노트북에 닿지 못했어요 — LocalDevVPN을 끄거나 설정 › PadLink › 로컬 네트워크를 켜 주세요"
+        }
+        return "\(what) — 노트북과 같은 Wi-Fi인지 확인해 주세요"
+    }
+
+    private static func safeName(_ n: String) -> String {
+        let s = (n as NSString).lastPathComponent.replacingOccurrences(of: ":", with: "_")
+        return s.isEmpty || s == "." || s == ".." ? "받은 파일" : s
+    }
+
+    private static func unique(_ url: URL) -> URL {
+        guard FileManager.default.fileExists(atPath: url.path) else { return url }
+        let stem = url.deletingPathExtension().lastPathComponent, ext = url.pathExtension
+        let dir = url.deletingLastPathComponent()
+        var i = 2
+        while true {
+            let u = dir.appendingPathComponent(ext.isEmpty ? "\(stem) (\(i))" : "\(stem) (\(i)).\(ext)")
+            if !FileManager.default.fileExists(atPath: u.path) { return u }
+            i += 1
+        }
+    }
+
+    private static func json(_ text: String) -> [String: Any] {
+        (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any] ?? [:]
+    }
+
+
+    private var wifiFirst: Bool {
+        if lanMode { return lanUp }
+        guard LanClient.shared.ready else { return false }
+        switch wifi {
+        case .ok, .unknown, .checking: return true
+        default: return false
+        }
+    }
+    private var bleReady: Bool { bleUp && pipe != nil }
+    private var bleCarry: Bool { false }
+
+    private static let bleMaxFile = 200 * 1024 * 1024
+    private static let shrinkOver = 150 * 1024
+
+    @Published var bleProgress: (text: String, value: Double)?
+    private var progressAt = Date.distantPast
+
+    private func showProgress(_ verb: String, _ what: String, done: Int, size: Int, started: Date, force: Bool = false) {
+        guard force || Date().timeIntervalSince(progressAt) > 0.5 else { return }
+        progressAt = Date()
+        let v = size > 0 ? Double(done) / Double(size) : 0
+        let sec = Date().timeIntervalSince(started)
+        var left = ""
+        if v > 0.05, sec > 2 { left = " · 약 \(max(1, Int(sec / v - sec)))초 남음" }
+        bleProgress = ("블루투스로 \(what) \(verb) \(Int(v * 100))%\(left)", v)
+    }
+
+    private final class InTransfer {
+        let t: UInt16, kind: String, name: String, fmt: String, size: Int
+        var got = 0
+        var data = Data()
+        var handle: FileHandle?
+        var url: URL?
+        let started = Date()
+        init(t: UInt16, kind: String, name: String, fmt: String, size: Int) {
+            self.t = t; self.kind = kind; self.name = name; self.fmt = fmt; self.size = size
+        }
+    }
+
+    private final class OutTransfer {
+        let t: UInt16, kind: String, name: String, size: Int, what: String
+        let read: (Int, Int) -> Data?
+        let cleanup: () -> Void
+        var off = 0
+        var pumping = false
+        var finished = false
+        let started = Date()
+        var bt: BackgroundTime?
+        init(t: UInt16, kind: String, name: String, size: Int, what: String, read: @escaping (Int, Int) -> Data?, cleanup: @escaping () -> Void) {
+            self.t = t; self.kind = kind; self.name = name; self.size = size; self.what = what; self.read = read; self.cleanup = cleanup
+        }
+    }
+
+    private var inT: [UInt16: InTransfer] = [:]
+    private var askedFiles: [Int: PendingFile] = [:]
+    private var askedImage: Int?
+    private var outQueue: [OutTransfer] = []
+    private var outCur: OutTransfer?
+    private var outSeq: UInt16 = 0
+
+
+    private func askBle(_ kind: String, _ id: Int, file: PendingFile? = nil) {
+        if let f = file { askedFiles[id] = f } else { askedImage = id }
+        event("블루투스로 \(kind == "img" ? "사진" : "파일") 달라고 함(\(id), Wi-Fi \(lanMode ? (lanUp ? "붙음" : "없음") : "\(wifi)"))")
+        activity(kind == "img" ? "Wi-Fi가 안 닿아 사진을 블루투스로 받는 중…" : "Wi-Fi가 안 닿아 파일(\(file?.name ?? ""))을 블루투스로 받는 중(느림)…")
+        sendBle(type: Self.typeAsk, text: "\(kind) \(id)")
+    }
+
+    private func onStart(_ o: [String: Any]) {
+        guard let t = (o["t"] as? NSNumber)?.uint16Value, let kind = o["k"] as? String,
+              let size = (o["size"] as? NSNumber)?.intValue, size > 0 else { return }
+        let x = InTransfer(t: t, kind: kind, name: o["name"] as? String ?? "받은 파일", fmt: o["fmt"] as? String ?? "", size: size)
+        if kind == "file" {
+            let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("ble-in-\(t)-" + UUID().uuidString)
+            FileManager.default.createFile(atPath: tmp.path, contents: nil)
+            guard let h = try? FileHandle(forWritingTo: tmp) else { sendBle(type: Self.typeResult, text: "\(t) fail open"); return }
+            try? h.truncate(atOffset: UInt64(size))
+            x.handle = h
+            x.url = tmp
+        } else {
+            x.data = Data(count: size)
+        }
+        inT[t] = x
+        showProgress("받는 중", kind == "img" ? "사진" : x.name, done: 0, size: size, started: x.started, force: true)
+        event("블루투스로 받기 시작: \(kind == "img" ? "사진" : x.name)(\(size / 1024)KB, \(Self.appState()))")
+    }
+
+    private func onPiece(_ f: Data) {
+        let b = [UInt8](f)
+        guard b.count >= 8 else { return }
+        let t = UInt16(b[2]) << 8 | UInt16(b[3])
+        let off = Int(b[4]) << 24 | Int(b[5]) << 16 | Int(b[6]) << 8 | Int(b[7])
+        let n = b.count - 8
+        guard let x = inT[t], off + n <= x.size else { return }
+        if let h = x.handle {
+            do { try h.seek(toOffset: UInt64(off)); try h.write(contentsOf: b[8...]) } catch { failIn(x, "쓰기 실패"); return }
+        } else {
+            x.data.replaceSubrange(off..<(off + n), with: b[8...])
+        }
+        x.got += n
+        showProgress("받는 중", x.kind == "img" ? "사진" : x.name, done: x.got, size: x.size, started: x.started)
+        if x.got >= x.size { finishIn(x) }
+    }
+
+    private func finishIn(_ x: InTransfer) {
+        inT[x.t] = nil
+        if inT.isEmpty, outCur == nil { bleProgress = nil }
+        let sec = max(0.1, Date().timeIntervalSince(x.started))
+        let speed = "\(x.size / 1024)KB, \(Int(sec))초"
+        if x.kind == "img" {
+            UIPasteboard.general.setItems([[x.fmt == "jpeg" ? "public.jpeg" : "public.png": x.data]], options: [.localOnly: true])
+            lastChange = UIPasteboard.general.changeCount
+            if let id = askedImage, pendingImage == id { pendingImage = nil }
+            askedImage = nil
+            event("노트북 사진 받음(블루투스, \(speed))")
+            activity("사진 받음 (블루투스, \(speed)) — 붙여넣을 수 있어요")
+        } else {
+            try? x.handle?.close()
+            let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            let dest = Self.unique(dir.appendingPathComponent(Self.safeName(x.name)))
+            do {
+                try FileManager.default.moveItem(at: x.url!, to: dest)
+            } catch {
+                failIn(x, "옮기기 실패")
+                return
+            }
+            if let k = askedFiles.first(where: { $0.value.name == x.name })?.key { askedFiles[k] = nil }
+            event("파일 받음(블루투스, \(speed)): \(dest.lastPathComponent)")
+            activity("파일 받음 (블루투스): \(dest.lastPathComponent) — 「파일」 앱 › PadLink")
+            if UIApplication.shared.applicationState != .active { postNotice("파일 받음: \(dest.lastPathComponent)") }
+        }
+        sendBle(type: Self.typeResult, text: "\(x.t) ok")
+    }
+
+    private func failIn(_ x: InTransfer, _ why: String) {
+        inT[x.t] = nil
+        if inT.isEmpty, outCur == nil { bleProgress = nil }
+        try? x.handle?.close()
+        if let u = x.url { try? FileManager.default.removeItem(at: u) }
+        event("블루투스로 받기 실패(\(x.name)): \(why)")
+        activity("블루투스로 받지 못했어요(\(x.kind == "img" ? "사진" : x.name)) — \(why)", error: true)
+        if bleReady { sendBle(type: Self.typeResult, text: "\(x.t) fail \(why)") }
+    }
+
+
+    private func bleSendImage(_ d: Data) {
+        var data = d, name = "image.png"
+        if d.count > Self.shrinkOver, let j = UIImage(data: d)?.jpegData(compressionQuality: 0.7), j.count < d.count {
+            data = j
+            name = "image.jpg"
+        }
+        enqueueOut(kind: "img", name: name, size: data.count, what: "사진", read: { off, n in data.subdata(in: off..<(off + n)) }, cleanup: {})
+    }
+
+    private func bleSendFile(_ url: URL, cleanup dir: URL) {
+        let size = ((try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? NSNumber)?.intValue ?? 0
+        let drop = { try? FileManager.default.removeItem(at: dir); return }
+        guard size > 0 else { drop(); activity("빈 파일은 보내지 않아요(\(url.lastPathComponent))", error: true); return }
+        guard size <= Self.bleMaxFile else {
+            drop()
+            activity("파일이 커서(200MB 넘음) 블루투스로는 못 보내요 — 노트북과 같은 Wi-Fi(핫스팟)에서 보내 주세요", error: true)
+            return
+        }
+        guard let h = try? FileHandle(forReadingFrom: url) else { drop(); activity("파일을 읽지 못했어요(\(url.lastPathComponent))", error: true); return }
+        enqueueOut(kind: "file", name: url.lastPathComponent, size: size, what: url.lastPathComponent, read: { off, n in
+            try? h.seek(toOffset: UInt64(off))
+            return try? h.read(upToCount: n)
+        }, cleanup: { try? h.close(); drop() })
+    }
+
+    private func enqueueOut(kind: String, name: String, size: Int, what: String, read: @escaping (Int, Int) -> Data?, cleanup: @escaping () -> Void) {
+        outSeq &+= 1
+        if outSeq == 0 { outSeq = 1 }
+        outQueue.append(OutTransfer(t: outSeq, kind: kind, name: name, size: size, what: what, read: read, cleanup: cleanup))
+        startNextOut()
+    }
+
+    private func startNextOut() {
+        guard outCur == nil, !outQueue.isEmpty else { return }
+        let o = outQueue.removeFirst()
+        guard bleReady else { failOut(o, "블루투스 연결 없음"); startNextOut(); return }
+        outCur = o
+        MainActor.assumeIsolated { o.bt = BackgroundTime("블루투스 보내기") }
+        let name = o.name.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+        event("블루투스로 보내기 시작: \(o.what)(\(o.size / 1024)KB, \(Self.appState()))")
+        activity("Wi-Fi가 안 닿아 \(o.what)을(를) 블루투스로 보내는 중(느림)…")
+        showProgress("보내는 중", o.what, done: 0, size: o.size, started: o.started, force: true)
+        sendBle(type: Self.typeStart, text: "{\"t\":\(o.t),\"k\":\"\(o.kind)\",\"name\":\"\(name)\",\"size\":\(o.size)}")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
+            guard let self, self.outCur === o, !o.pumping, o.off == 0 else { return }
+            self.failOut(o, "노트북이 답하지 않음")
+        }
+    }
+
+    private func pumpOut() {
+        guard let o = outCur, o.pumping, let p = peripheral, let c = pipe else { return }
+        let chunk = max(20, p.maximumWriteValueLength(for: .withoutResponse)) - 8
+        while o.off < o.size, p.canSendWriteWithoutResponse {
+            let n = min(chunk, o.size - o.off)
+            guard let d = o.read(o.off, n), d.count == n else { failOut(o, "파일 읽기 실패"); return }
+            var f = Data([Self.typePiece, Self.first | Self.last, UInt8(o.t >> 8), UInt8(o.t & 0xff)])
+            withUnsafeBytes(of: UInt32(o.off).bigEndian) { f.append(contentsOf: $0) }
+            f.append(d)
+            p.writeValue(f, for: c, type: .withoutResponse)
+            o.off += n
+        }
+        showProgress("보내는 중", o.what, done: o.off, size: o.size, started: o.started)
+        guard o.off >= o.size else { return }
+        o.pumping = false
+        event("블루투스 조각 다 보냄(\(o.what)) — 노트북 확인 기다림")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in
+            guard let self, self.outCur === o, !o.finished else { return }
+            self.failOut(o, "노트북이 다 받지 못함")
+        }
+    }
+
+    private func onResult(_ text: String) {
+        let a = text.split(separator: " ").map(String.init)
+        guard a.count >= 2 else { return }
+        if a[0] == "no" {
+            let id = a.count > 2 ? Int(a[2]) ?? -1 : -1
+            let why = a.count > 3 ? a[3] : ""
+            if a[1] == "img" { askedImage = nil } else { askedFiles[id] = nil }
+            event("노트북이 블루투스로 못 줌: \(text)")
+            activity(why == "big" ? "파일이 커서(200MB 넘음) 블루투스로는 못 받아요 — 같은 Wi-Fi(핫스팟)에서 다시 보내 주세요"
+                                  : "노트북에 그 \(a[1] == "img" ? "사진" : "파일")이 더는 없어요", error: true)
+            return
+        }
+        guard let t = UInt16(a[0]) else { return }
+        guard let o = outCur, o.t == t else { return }
+        switch a[1] {
+        case "start":
+            if let p = peripheral {
+                event("블루투스 조각 \(p.maximumWriteValueLength(for: .withoutResponse))바이트(응답 있는 쓰기 \(p.maximumWriteValueLength(for: .withResponse)))")
+            }
+            o.pumping = true
+            pumpOut()
+        case "ok":
+            o.finished = true
+            let sec = max(0.1, Date().timeIntervalSince(o.started))
+            event("블루투스로 보냄: \(o.what)(\(o.size / 1024)KB, \(Int(sec))초)")
+            activity("\(o.what) 보냄 (블루투스, \(o.size / 1024)KB, \(Int(sec))초)")
+            endOut(o)
+        default:
+            if a.count > 2, a[2] == "dup" {
+                event("같은 사진을 다른 기기가 이미 보내 그만둠")
+                activity("같은 사진을 다른 기기가 이미 보내고 있어요")
+                endOut(o)
+                return
+            }
+            failOut(o, "노트북: \(a.dropFirst(2).joined(separator: " "))")
+        }
+    }
+
+    private func failOut(_ o: OutTransfer, _ why: String) {
+        event("블루투스로 보내기 실패(\(o.what)): \(why)")
+        activity("\(o.what)을(를) 보내지 못했어요 — \(why)", error: true)
+        endOut(o)
+    }
+
+    private func endOut(_ o: OutTransfer) {
+        o.finished = true
+        o.pumping = false
+        o.cleanup()
+        MainActor.assumeIsolated { o.bt?.end() }
+        o.bt = nil
+        if outCur === o { outCur = nil }
+        if inT.isEmpty, outQueue.isEmpty { bleProgress = nil }
+        startNextOut()
+    }
+
+    private func bleDropped() {
+        for x in inT.values { failIn(x, "블루투스 끊김") }
+        if let id = askedImage { pendingImage = id; askedImage = nil }
+        for f in askedFiles.values where !pendingFiles.contains(where: { $0.id == f.id }) { pendingFiles.append(f) }
+        askedFiles = [:]
+        if let o = outCur { failOut(o, "블루투스 끊김") }
+        while let o = outQueue.first { outQueue.removeFirst(); failOut(o, "블루투스 끊김") }
+    }
+
+
+    private func handle(frame: Data) {
+        guard frame.count >= 2 else { return }
+        let type = frame[frame.startIndex], flags = frame[frame.startIndex + 1]
+        if type == Self.typePiece { onPiece(Data(frame)); return }
+        if flags & Self.first != 0 { rx = Data(); rxType = type }
+        rx.append(frame.subdata(in: (frame.startIndex + 2)..<frame.endIndex))
+        guard flags & Self.last != 0 else { return }
+        let text = String(decoding: rx, as: UTF8.self)
+        rx = Data()
+        deliver(type: rxType, text: text)
+    }
+
+    private func deliver(type: UInt8, text: String) {
+        switch type {
+        case Self.typeClipboard:
+            lastFromLaptop = text
+            let before = UIPasteboard.general.changeCount
+            UIPasteboard.general.string = text
+            lastChange = UIPasteboard.general.changeCount
+            event("노트북 클립보드 받음(\(text.count)자, \(Self.appState())) — 넣기 \(lastChange != before ? "됨" : "안 됨")")
+            activity("클립보드 글 받음 (\(text.count)자)")
+        case Self.typeHello:
+            log("노트북 hello: \(text)")
+        case Self.typeDiag:
+            if text == "orient?" { sendOrientation(); return }
+            if text == "send 0" { DispatchQueue.main.async { Speaker.shared.laptopEndedSend() }; return }
+            if text.hasPrefix("speaker 1 ") {
+                let models = text.split(separator: " ").dropFirst(2)
+                if models.contains(where: { Speaker.model.hasPrefix(String($0)) }) { DispatchQueue.main.async { Speaker.shared.laptopWantsOn() } }
+                return
+            }
+            log("노트북 진단: \(text)")
+            if text.hasPrefix("hid ") { let ok = text == "hid 1"; DispatchQueue.main.async { self.hidOk = ok } }
+            if text.hasPrefix("classic ") { let ok = text == "classic 1"; DispatchQueue.main.async { self.classicOk = ok } }
+        case Self.typeLan:
+            let had = LanClient.shared.ready
+            LanClient.shared.update(json: text)
+            DispatchQueue.main.async {
+                self.laptopKnown = LanClient.shared.ready
+                let same = text == self.lastLanInfo && Date().timeIntervalSince(self.lastLanInfoAt) < 5
+                if self.lanMode, !self.lanUp, LanClient.shared.ready, !same {
+                    self.lastLanInfo = text
+                    self.lastLanInfoAt = Date()
+                    event(had ? "노트북 Wi-Fi 정보 새로 받음(블루투스) — 다시 연결" : "노트북 Wi-Fi 정보 받음(블루투스, QR 없이)")
+                    self.restartLan()
+                }
+                self.checkWifi()
+            }
+        case Self.typeImage:
+            if let id = Self.json(text)["id"] as? Int {
+                event("사진 알림 받음(\(id))")
+                receiveImage(id: id)
+            }
+        case Self.typeFile:
+            let o = Self.json(text)
+            if let id = o["id"] as? Int, let name = o["name"] as? String {
+                event("파일 알림 받음(\(id))")
+                receiveFile(id: id, name: name, size: (o["size"] as? NSNumber)?.int64Value ?? 0)
+            }
+        case Self.typeStart:
+            onStart(Self.json(text))
+        case Self.typeResult:
+            onResult(text)
+        default:
+            log("모르는 종류 \(type)")
+        }
+    }
+
+
+    private var lanTask: Task<Void, Never>?
+    private var lastLanInfo = ""
+    private var lastLanInfoAt = Date.distantPast
+    private var lanSend: ((Data) -> Void)?
+    private var lanBuf = Data()
+    private var lanGen = 0
+    private var lastLanRx = Date()
+
+    func startLan() {
+        guard lanMode, lanTask == nil else { return }
+        guard LanClient.shared.ready else { setStatus("노트북 QR을 찍어 주세요", .searching); return }
+        lanGen += 1
+        let gen = lanGen
+        if !bleUp { setStatus("노트북에 연결하는 중", .connecting) }
+        lanTask = Task { [weak self] in
+            await Permissions.shared.waitUntilDone()
+            var wait: UInt64 = 1
+            while !Task.isCancelled {
+                guard let self else { return }
+                do {
+                    try await LanClient.shared.stream("LINK 1 iPhone", noDelay: true, onOpen: { send in
+                        DispatchQueue.main.async { if gen == self.lanGen { self.lanOpened(send) } }
+                    }) { d in
+                        DispatchQueue.main.async { if gen == self.lanGen { self.lanFeed(d) } }
+                    }
+                    wait = 1
+                } catch is CancellationError {
+                    return
+                } catch {
+                    log("노트북 연결 안 됨: \(error.localizedDescription)")
+                }
+                await MainActor.run { if gen == self.lanGen { self.lanClosed() } }
+                if Task.isCancelled { return }
+                try? await Task.sleep(nanoseconds: wait * 1_000_000_000)
+                let bleOn = await MainActor.run { self.bleUp }
+                let cap: UInt64 = bleOn ? 30 : 8
+                wait = min(wait * 2, cap)
+            }
+        }
+    }
+
+    func restartLan() {
+        guard lanMode else { return }
+        lanTask?.cancel()
+        lanTask = nil
+        lanGen += 1
+        lanClosed()
+        startLan()
+    }
+
+    private func lanOpened(_ sender: @escaping (Data) -> Void) {
+        lanSend = sender
+        lanBuf = Data()
+        lastLanRx = Date()
+        lanUp = true
+        connected = true
+        wifi = .ok
+        let name = LanClient.shared.laptopName
+        deviceName = name.isEmpty ? "노트북" : name
+        setStatus("연결됨: \(deviceName)", .connected)
+        let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
+        send(type: Self.typeHello, text: "{\"app\":\"PadLinkPhone\",\"ver\":\"\(ver)\"}")
+        retryPending()
+        sendScreen(force: true)
+    }
+
+    private func lanClosed() {
+        let was = lanUp
+        lanUp = false
+        lanSend = nil
+        lanBuf = Data()
+        connected = bleUp
+        wifi = .unknown
+        if bleUp {
+            if was { setBle(true) }
+        } else if was {
+            setStatus("연결 끊김 — 다시 찾는 중", .searching)
+        }
+    }
+
+    private func lanFeed(_ d: Data) {
+        lastLanRx = Date()
+        lanBuf.append(d)
+        while lanBuf.count >= 5 {
+            let h = [UInt8](lanBuf.prefix(5))
+            let len = Int(h[1]) << 24 | Int(h[2]) << 16 | Int(h[3]) << 8 | Int(h[4])
+            guard len <= 512 * 1024 else { event("노트북에서 온 내용이 이상함(\(len)) — 다시 연결"); restartLan(); return }
+            guard lanBuf.count >= 5 + len else { return }
+            let body = Data(lanBuf.dropFirst(5).prefix(len))
+            lanBuf = Data(lanBuf.dropFirst(5 + len))
+            if h[0] != 0 { deliver(type: h[0], text: String(decoding: body, as: UTF8.self)) }
+        }
+    }
+
+    private func checkLanAlive() {
+        guard lanMode, lanUp, Date().timeIntervalSince(lastLanRx) > 50 else { return }
+        event("노트북 응답 없음 — 다시 연결")
+        restartLan()
+    }
+}
+
+extension Link: CBCentralManagerDelegate {
+    func centralManagerDidUpdateState(_ c: CBCentralManager) {
+        Permissions.shared.bluetoothAnswered()
+        switch c.state {
+        case .poweredOn: find()
+        case .unauthorized: bleStatus("블루투스 권한이 없어요. 설정 › PadLink › 블루투스를 켜 주세요", .btDenied)
+        case .poweredOff: bleStatus("블루투스가 꺼져 있어요", .btOff)
+        default: bleStatus("블루투스 상태: \(c.state.rawValue)", .starting)
+        }
+    }
+
+    func centralManager(_ c: CBCentralManager, didDiscover p: CBPeripheral, advertisementData: [String: Any], rssi: NSNumber) {
+        log("검색으로 노트북 발견: \(p.name ?? "이름 없음")")
+        use(p)
+    }
+
+    func centralManager(_ c: CBCentralManager, didConnect p: CBPeripheral) {
+        bleStatus("서비스 찾는 중", .connecting)
+        p.discoverServices([Self.serviceUUID])
+    }
+
+    func centralManager(_ c: CBCentralManager, didFailToConnect p: CBPeripheral, error: Error?) {
+        if failedBeforeReady(error) { return }
+        bleStatus("연결 실패: \(error?.localizedDescription ?? "")", .searching)
+        scheduleFind(after: 3)
+    }
+
+    func centralManager(_ c: CBCentralManager, didDisconnectPeripheral p: CBPeripheral, error: Error?) {
+        let wasReady = bleUp
+        if !lanMode { wifi = .unknown }
+        wifiDiagSent = false
+        hidOk = true
+        pipe = nil
+        setBle(false)
+        bleDropped()
+        if !wasReady, blePhase != .noService, failedBeforeReady(error) { return }
+        bleStatus("연결 끊김\(error.map { "(\($0.localizedDescription))" } ?? "") — 다시 찾는 중", .searching)
+        scheduleFind(after: 2)
+    }
+}
+
+extension Link: CBPeripheralDelegate {
+    func peripheral(_ p: CBPeripheral, didDiscoverServices error: Error?) {
+        guard let s = p.services?.first(where: { $0.uuid == Self.serviceUUID }) else {
+            bleStatus("노트북 PadLink 앱 서비스를 기다리는 중(노트북 PadLink가 켜져 있는지 확인)", .noService)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+                guard let self, !self.bleUp, self.peripheral === p, p.state == .connected else { return }
+                p.discoverServices([Self.serviceUUID])
+            }
+            return
+        }
+        p.discoverCharacteristics([Self.pipeUUID], for: s)
+    }
+
+    func peripheral(_ p: CBPeripheral, didDiscoverCharacteristicsFor s: CBService, error: Error?) {
+        guard let c = s.characteristics?.first(where: { $0.uuid == Self.pipeUUID }) else {
+            bleStatus("특성을 찾지 못함: \(error?.localizedDescription ?? "")", .noService)
+            return
+        }
+        pipe = c
+        p.setNotifyValue(true, for: c)
+    }
+
+    func peripheral(_ p: CBPeripheral, didUpdateNotificationStateFor c: CBCharacteristic, error: Error?) {
+        if let error {
+            if Self.isPairingError(error) {
+                failsBeforeReady = 1
+                if failedBeforeReady(error) { central.cancelPeripheralConnection(p) }
+                return
+            }
+            bleStatus("알림 켜기 실패: \(error.localizedDescription)", .noService); return
+        }
+        failsBeforeReady = 0
+        pairingPaused = false
+        blePhase = .connected
+        let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
+        if lanMode {
+            setBle(true, name: Self.label(p))
+            log("블루투스 앱 통로 붙음: \(Self.label(p))")
+            sendBle(type: Self.typeHello, text: "{\"app\":\"PadLinkPhone\",\"ver\":\"\(ver)\"}")
+            return
+        }
+        setBle(true)
+        DispatchQueue.main.async { self.deviceName = Self.label(p) }
+        setStatus("연결됨: \(Self.label(p))", .connected)
+        send(type: Self.typeHello, text: "{\"app\":\"PadLinkPad\",\"ver\":\"\(ver)\"}")
+        watchLock()
+        sendLock(!UIApplication.shared.isProtectedDataAvailable)
+        if let exp = AppExpiry.date { send(type: Self.typeDiag, text: "expire \(Int(exp.timeIntervalSince1970))") }
+        sendScreen(force: true)
+    }
+
+    private static var lastScreen = ""
+    private static var screenObs: NSObjectProtocol?
+
+    func sendScreen(force: Bool = false) {
+        if Self.screenObs == nil {
+            UIDevice.current.beginGeneratingDeviceOrientationNotifications()
+            Self.screenObs = NotificationCenter.default.addObserver(forName: UIDevice.orientationDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { self?.sendScreen() }
+            }
+        }
+        let b = UIScreen.main.bounds
+        let s = "screen \(Int(b.width)) \(Int(b.height))"
+        guard force || s != Self.lastScreen else { return }
+        Self.lastScreen = s
+        send(type: Self.typeDiag, text: s)
+    }
+
+    private func sendOrientation() {
+        DispatchQueue.main.async {
+            guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+            PhoneOrientation.read { [weak self] wide, why in
+                guard let self, let wide else { return }
+                self.send(type: Self.typeDiag, text: "orient \(wide ? 1 : 0) \(PhoneOrientation.model) \(why)")
+            }
+        }
+    }
+
+    private func watchLock() {
+        guard lockObservers.isEmpty else { return }
+        let nc = NotificationCenter.default
+        lockObservers = [
+            nc.addObserver(forName: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil, queue: .main) { [weak self] _ in self?.sendLock(true) },
+            nc.addObserver(forName: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil, queue: .main) { [weak self] _ in self?.sendLock(false) },
+        ]
+    }
+    private func sendLock(_ locked: Bool) {
+        log("화면 \(locked ? "잠김" : "풀림") 알림")
+        send(type: Self.typeLock, text: locked ? "1" : "0")
+    }
+
+    func peripheral(_ p: CBPeripheral, didUpdateValueFor c: CBCharacteristic, error: Error?) {
+        guard let v = c.value else { return }
+        handle(frame: v)
+    }
+
+    func peripheral(_ p: CBPeripheral, didWriteValueFor c: CBCharacteristic, error: Error?) {
+        if let error { log("보내기 실패: \(error.localizedDescription)") }
+    }
+
+    func peripheralIsReady(toSendWriteWithoutResponse p: CBPeripheral) {
+        pumpOut()
+    }
+
+    func peripheral(_ p: CBPeripheral, didModifyServices invalidated: [CBService]) {
+        log("노트북 서비스가 바뀜(\(invalidated.count)개)")
+        if invalidated.contains(where: { $0.uuid == Self.serviceUUID }) {
+            pipe = nil
+            setBle(false)
+            bleDropped()
+            bleStatus("노트북 PadLink 앱 서비스가 사라짐 — 다시 찾는 중", .noService)
+        }
+        if !bleUp { p.discoverServices([Self.serviceUUID]) }
+    }
+}
+
+func postNotice(_ body: String) {
+    let c = UNMutableNotificationContent()
+    c.title = "PadLink"
+    c.body = body
+    UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: c, trigger: nil), withCompletionHandler: nil)
+}
+
+
+final class BackgroundTime {
+    private var id = UIBackgroundTaskIdentifier.invalid
+
+    @MainActor init(_ name: String) {
+        id = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
+            event("뒤 시간 다 씀: \(name)")
+            self?.end()
+        }
+    }
+
+    @MainActor func end() {
+        guard id != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(id)
+        id = .invalid
+    }
+}

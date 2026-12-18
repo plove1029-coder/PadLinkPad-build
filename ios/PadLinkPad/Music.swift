@@ -1,0 +1,2862 @@
+import AVKit
+import CoreText
+import MediaPlayer
+import SwiftUI
+
+
+
+final class LaptopMusic: ObservableObject {
+    static let shared = LaptopMusic()
+
+    struct Now: Decodable {
+        var ok: Bool
+        var running: Bool?
+        var state: String?
+        var title: String?
+        var artist: String?
+        var note: String?
+        var pos: Double?
+        var dur: Double?
+        var lag: Double?
+        var fresh: Bool?
+        var srv: Double?
+        var artistName: String { (artist ?? "").components(separatedBy: " — ").first ?? "" }
+    }
+    struct Item: Decodable, Identifiable, Hashable {
+        let i: Int
+        let t: String
+        let s: String
+        let k: String
+        let d: String?
+        var a: String?
+        let n: Int?
+        let g: String?
+        let e: Bool?
+        var id: Int { i }
+        var hint: String { LaptopMusic.b64("\(t)\u{1f}\(s)") }
+    }
+    struct Page: Decodable {
+        let ok: Bool
+        let ctx: String?
+        let title: String?
+        let all: Bool?
+        let end: Bool?
+        let items: [Item]?
+        let note: String?
+        let head: Head?
+    }
+    struct Head: Decodable {
+        let k: String
+        let t: String
+        let s: String
+        let m: String
+    }
+    struct PageArt: Decodable {
+        struct Row: Decodable { let i: Int; let a: String }
+        let ok: Bool
+        let cover: String?
+        let items: [Row]?
+    }
+    struct NavItem: Decodable, Hashable {
+        let t: String
+        let g: String
+        var a: String?
+    }
+    struct Nav: Decodable {
+        let ok: Bool
+        let items: [NavItem]?
+        let note: String?
+    }
+
+    @Published private(set) var now: Now?
+    @Published private(set) var note = ""
+    @Published var nav: [NavItem] = []
+    @Published private(set) var art: UIImage?
+    private var artKey = ""
+    private var artTryKey = ""
+    private var artTries = 0
+    private var nowAt = Date()
+    private var seeking = false
+    private var holdSince: Date?
+    private var slew = 0.0
+
+    func position(at d: Date) -> Double {
+        guard let n = now, let dur = n.dur, dur > 0 else { return 0 }
+        var p = n.pos ?? 0
+        let since = d.timeIntervalSince(nowAt)
+        let held = holdSince.map { d.timeIntervalSince($0) < 3 } ?? false
+        if n.state == "playing" && !seeking && !held { p += since }
+        p += slew * max(0, 1 - since)
+        return min(max(p, 0), dur)
+    }
+
+    private func setNow(_ n: Now?, at: Date = Date(), jump: Bool = false) {
+        var n = n
+        let flowing = !jump && !seeking && holdSince == nil && now?.state == "playing" && n?.title == now?.title
+        let shown = position(at: at)
+        if seeking, n?.title == now?.title { n?.pos = now?.pos }
+        if n?.state == "playing", n?.fresh == false {
+            if flowing {
+                n?.pos = shown
+                slew = 0
+            } else {
+                if holdSince == nil { holdSince = Date() }
+                slew = 0
+                let late = Date().timeIntervalSince(holdSince ?? Date()) > 3
+                if !refreshSoon {
+                    refreshSoon = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + (late ? 1.2 : 0.4)) { [weak self] in
+                        self?.refreshSoon = false
+                        self?.refresh()
+                    }
+                }
+            }
+        } else {
+            holdSince = nil
+            if flowing, let m = n?.pos, n?.state == "playing" {
+                let err = shown - m
+                slew = abs(err) < 0.25 ? err : 0
+            } else {
+                slew = 0
+            }
+        }
+        now = n
+        nowAt = at
+        updateNowPlaying()
+    }
+    private var refreshSoon = false
+    private var lastRtt = 0
+
+    private var seekSeq = 0
+
+    func seek(_ sec: Double) {
+        let target = max(0, sec.rounded(.down))
+        now?.pos = target
+        nowAt = Date()
+        slew = 0
+        seeking = true
+        seekSeq += 1
+        let seq = seekSeq
+        Task {
+            let n = try? await call(String(format: "SEEK %.0f", target), Now.self)
+            await MainActor.run {
+                guard self.seekSeq == seq else { return }
+                self.seeking = false
+                if let n = n, n.ok {
+                    self.setNow(n, jump: true)
+                } else {
+                    self.nowAt = Date()
+                    if n?.ok == false { self.show(n?.note ?? "못 옮겼어요") }
+                }
+            }
+        }
+    }
+
+    struct Art: Decodable {
+        let ok: Bool
+        let key: String?
+        let img: String?
+    }
+
+
+    struct Modes: Decodable {
+        let ok: Bool
+        let shuffle: Bool?
+        let `repeat`: String?
+        let note: String?
+    }
+    struct Lyrics: Decodable {
+        let ok: Bool
+        let key: String?
+        let lines: [String]?
+        let times: [Double]?
+        let words: [[[Double]]]?
+        let note: String?
+    }
+
+    @Published private(set) var shuffle = false
+    @Published private(set) var repeatMode = "off"
+    @Published private(set) var lyrics: [String] = []
+    @Published private(set) var lyricsNote = ""
+    @Published private(set) var lyricsTimes: [Double] = []
+    @Published private(set) var lyricsWords: [[[Double]]] = []
+    private var lyricsKey = ""
+    @Published private var noLyricsKey: String?
+    private var songKey: String { "\(now?.title ?? "")|\(now?.artist ?? "")" }
+    var noLyrics: Bool { noLyricsKey == songKey }
+    func forgetNoLyrics() {
+        guard noLyricsKey != nil, noLyricsKey != songKey else { return }
+        noLyricsKey = nil
+        lyricsKey = ""
+    }
+    var lyricsOpen = false
+
+    private func setModes(_ m: Modes?) {
+        guard let m = m, m.ok else {
+            if let n = m?.note { show(n) }
+            return
+        }
+        shuffle = m.shuffle ?? false
+        repeatMode = m.`repeat` ?? "off"
+    }
+
+    func loadModes(_ cmd: String = "MODES") {
+        Task {
+            let m = try? await call(cmd, Modes.self)
+            await MainActor.run { self.setModes(m) }
+        }
+    }
+
+    func toggleShuffle() {
+        shuffle.toggle()
+        loadModes("SHUFFLE")
+    }
+
+    func cycleRepeat() {
+        repeatMode = ["off": "all", "all": "one"][repeatMode] ?? "off"
+        loadModes("REPEAT")
+    }
+
+    func loadLyrics() {
+        let key = songKey
+        guard key != lyricsKey else { return }
+        lyricsKey = key
+        lyrics = []
+        lyricsTimes = []
+        lyricsWords = []
+        lyricsNote = "가사를 불러오는 중…"
+        Task {
+            let l = try? await call("LYRICS", Lyrics.self)
+            await MainActor.run {
+                guard self.lyricsKey == key else { return }
+                self.lyrics = l?.lines ?? []
+                if let t = l?.times, t.count == self.lyrics.count {
+                    self.lyricsTimes = t
+                    if let w = l?.words, w.count == t.count { self.lyricsWords = w }
+                }
+                self.lyricsNote = self.lyrics.isEmpty ? (l?.note ?? "가사를 받지 못했어요") : ""
+                if l == nil || l?.ok == false { self.lyricsKey = "" }
+                else if self.lyrics.isEmpty { self.noLyricsKey = key }
+                else if self.noLyricsKey == key { self.noLyricsKey = nil }
+            }
+        }
+    }
+
+
+    struct QueueReply: Decodable {
+        let ok: Bool
+        let items: [Item]?
+        let note: String?
+        let auto: Bool?
+        let again: Bool?
+        let later: Bool?
+    }
+    private var againTries = 0
+    struct AutoReply: Decodable {
+        let ok: Bool
+        let auto: Bool?
+        let note: String?
+        let later: Bool?
+    }
+    @Published private(set) var queueAuto: Bool?
+    @Published private(set) var autoLater = false
+    @Published private(set) var autoBusy = false
+    @Published private(set) var queue: [Item] = []
+    @Published private(set) var queueNote = ""
+    @Published private(set) var queueLoading = false
+    @Published private(set) var queueBusy: Int?
+    private var queueSeq = 0
+
+    private var queueDebounce: Task<Void, Never>?
+
+    func loadQueue(keepNote: Bool = false) {
+        queueLoading = true
+        if queue.isEmpty { queueNote = "" }
+        queueDebounce?.cancel()
+        queueDebounce = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            guard !Task.isCancelled else { return }
+            self.fetchQueue(keepNote: keepNote)
+        }
+    }
+
+    private func fetchQueue(keepNote: Bool) {
+        queueSeq += 1
+        let seq = queueSeq
+        Task {
+            let r = try? await call("QUEUE", QueueReply.self)
+            await MainActor.run {
+                guard self.queueSeq == seq else { return }
+                self.queueLoading = false
+                if let r = r, r.ok {
+                    self.queueAuto = r.auto
+                    self.autoLater = r.later == true
+                    self.queue = r.items ?? []
+                    if r.again == true && self.againTries < 3 {
+                        self.againTries += 1
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self.loadQueue(keepNote: true) }
+                    } else if r.again != true { self.againTries = 0 }
+                    self.queueNote = self.queue.isEmpty ? (r.note ?? "대기 중인 곡이 없어요") : (keepNote ? self.queueNote : "")
+                } else {
+                    self.queueNote = r?.note ?? "노트북에 닿지 않아요"
+                }
+            }
+        }
+    }
+
+    func toggleAuto() {
+        guard !autoBusy else { return }
+        autoBusy = true
+        Task {
+            let r = try? await call("AUTOPLAY", AutoReply.self)
+            await MainActor.run {
+                self.autoBusy = false
+                if r?.ok == true { self.queueAuto = r?.auto; self.autoLater = r?.later == true } else { self.queueNote = r?.note ?? "노트북에 닿지 않아요" }
+            }
+            refresh()
+            await MainActor.run { self.loadQueue(keepNote: true) }
+        }
+    }
+
+    func playQueue(_ item: Item) {
+        guard queueBusy == nil else { return }
+        queueBusy = item.i
+        queueNote = ""
+        Task {
+            let r = try? await call("QPLAY \(item.i) \(item.hint)", Page.self)
+            await MainActor.run {
+                self.queueBusy = nil
+                if r?.ok != true { self.queueNote = r?.note ?? "노트북에 닿지 않아요" }
+            }
+            refresh()
+            await MainActor.run { self.loadQueue(keepNote: true) }
+        }
+    }
+
+    @Published private(set) var history: [Item] = []
+    @Published private(set) var historyBusy: Int?
+
+    func loadHistory() {
+        Task {
+            let r = try? await call("HISTORY", QueueReply.self)
+            await MainActor.run { if let r, r.ok { self.history = (r.items ?? []).reversed() } }
+        }
+    }
+
+    func clearHistory() {
+        Task {
+            let r = try? await call("HCLEAR", AutoReply.self)
+            await MainActor.run {
+                if r?.ok == true { self.history = [] } else { self.queueNote = r?.note ?? "노트북에 닿지 않아요" }
+            }
+        }
+    }
+
+    func playHistory(_ item: Item) {
+        guard historyBusy == nil else { return }
+        historyBusy = item.i
+        Task {
+            let r = try? await call("HPLAY \(item.i) \(item.hint)", Page.self)
+            await MainActor.run {
+                self.historyBusy = nil
+                if r?.ok != true { self.queueNote = r?.note ?? "노트북에 닿지 않아요" }
+            }
+            refresh()
+            await MainActor.run { self.loadQueue(keepNote: true); self.loadHistory() }
+        }
+    }
+
+    struct ActReply: Decodable {
+        let ok: Bool
+        let note: String?
+        let fav: Bool?
+        let link: String?
+        let auto: Bool?
+    }
+    @Published private var favs: [String: Bool] = [:]
+    var favorite: Bool { favs[now?.title ?? ""] ?? false }
+
+    func act(_ what: String) async -> ActReply? {
+        let r = try? await call("ACT \(what)", ActReply.self)
+        if what == "fav", let f = r?.fav, let t = now?.title { await MainActor.run { self.favs[t] = f } }
+        if what == "station" { refresh(); await MainActor.run { self.loadQueue(keepNote: true) } }
+        return r
+    }
+
+
+    private var nowPlayingOn = false
+    private var commandsReady = false
+    private var npPlaying: Bool?
+
+    func nowPlaying(_ on: Bool) {
+        guard on != nowPlayingOn else { return }
+        nowPlayingOn = on
+        npPlaying = nil
+        watch(on)
+        let c = MPRemoteCommandCenter.shared()
+        if on && !commandsReady {
+            commandsReady = true
+            c.playCommand.addTarget { [weak self] _ in
+                if self?.now?.state != "playing" { self?.key("toggle") }
+                return .success
+            }
+            c.pauseCommand.addTarget { [weak self] _ in
+                if self?.now?.state == "playing" { self?.key("toggle") }
+                return .success
+            }
+            c.togglePlayPauseCommand.addTarget { [weak self] _ in self?.key("toggle"); return .success }
+            c.nextTrackCommand.addTarget { [weak self] _ in self?.key("next"); return .success }
+            c.previousTrackCommand.addTarget { [weak self] _ in self?.key("prev"); return .success }
+            c.changePlaybackPositionCommand.addTarget { [weak self] e in
+                guard let e = e as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
+                self?.seek(e.positionTime + (self?.now?.lag ?? 0))
+                return .success
+            }
+        }
+        for cmd in [c.playCommand, c.pauseCommand, c.togglePlayPauseCommand, c.nextTrackCommand,
+                    c.previousTrackCommand, c.changePlaybackPositionCommand] { cmd.isEnabled = on }
+        if on { updateNowPlaying() } else { MPNowPlayingInfoCenter.default().nowPlayingInfo = nil }
+    }
+
+    private func updateNowPlaying() {
+        guard nowPlayingOn else { return }
+        let playing = now?.state == "playing"
+        if playing != npPlaying { npPlaying = playing; Speaker.shared.musicPlaying(playing) }
+        guard let n = now, n.state == "playing" || n.state == "paused", let title = n.title, !title.isEmpty else {
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            return
+        }
+        var info: [String: Any] = [
+            MPMediaItemPropertyTitle: title,
+            MPMediaItemPropertyArtist: n.artistName,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: max(0, position(at: Date()) - (n.lag ?? 0)),
+            MPNowPlayingInfoPropertyPlaybackRate: n.state == "playing" ? 1.0 : 0.0,
+            MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
+        ]
+        if let d = n.dur, d > 0 { info[MPMediaItemPropertyPlaybackDuration] = d }
+        if let album = (n.artist ?? "").components(separatedBy: " — ").dropFirst().first, !album.isEmpty {
+            info[MPMediaItemPropertyAlbumTitle] = album
+        }
+        if let img = art { info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: img.size) { _ in img } }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+
+
+    private var timer: Timer?
+    private var watchers = 0
+    private var noteSeq = 0
+
+    static func b64(_ s: String) -> String { Data(s.utf8).base64EncodedString() }
+
+    func call<T: Decodable>(_ cmd: String, _ type: T.Type) async throws -> T {
+        let d = try await LanClient.shared.fetch("MUSIC \(cmd)")
+        return try JSONDecoder().decode(T.self, from: d)
+    }
+
+    func watch(_ on: Bool) {
+        watchers = max(0, watchers + (on ? 1 : -1))
+        if watchers > 0, timer == nil {
+            nowFails = 0; nextNow = .distantPast
+            refresh()
+            timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.tick() }
+        } else if watchers == 0 {
+            timer?.invalidate()
+            timer = nil
+        }
+    }
+
+    private var nowFails = 0
+    private var nextNow = Date.distantPast
+    private var nowBusy = false
+
+    private var askedAt = Date.distantPast
+
+    private func tick() {
+        let ending = now?.state == "playing" && (now?.dur ?? 0) > 0 && position(at: Date()) >= (now?.dur ?? 0) - 0.5
+        let gap = ending ? 1.0 : lyricsOpen && now?.state == "playing" ? 2.0 : 4.0
+        guard !nowBusy, Date() >= nextNow, Date().timeIntervalSince(askedAt) >= gap - 0.05 else { return }
+        refresh()
+    }
+
+    func refresh() {
+        guard Thread.isMainThread else { DispatchQueue.main.async { [weak self] in self?.refresh() }; return }
+        nowBusy = true
+        askedAt = Date()
+        Task {
+            let pred: String? = await MainActor.run {
+                self.lyricsOpen && self.now?.state == "playing" && !self.seeking
+                    ? String(format: "%.2f %d", self.position(at: Date()), self.lastRtt) : nil
+            }
+            let t0 = Date()
+            let n = try? await call(pred.map { "NOW \($0)" } ?? "NOW", Now.self)
+            let t1 = Date()
+            let rtt = t1.timeIntervalSince(t0)
+            let back = max(0, (rtt - (n?.srv ?? 0)) / 2)
+            await MainActor.run {
+                self.nowBusy = false
+                if n == nil {
+                    self.nowFails += 1
+                    self.nextNow = Date().addingTimeInterval(min(4 * pow(2, Double(self.nowFails)), 60))
+                } else {
+                    self.nowFails = 0
+                    self.nextNow = .distantPast
+                }
+                self.lastRtt = Int(rtt * 1000)
+                self.setNow(n, at: t1.addingTimeInterval(-back))
+            }
+            let key = "\(n?.title ?? "")|\(n?.artist ?? "")"
+            let playing = n?.state == "playing" || n?.state == "paused"
+            let need = await MainActor.run { () -> Bool in
+                if !playing { self.art = nil; self.artKey = ""; self.artTryKey = ""; return false }
+                if key == self.artKey { return false }
+                if key != self.artTryKey { self.artTryKey = key; self.artTries = 0 }
+                guard self.artTries < 8 else { return false }
+                self.artTries += 1
+                self.artKey = key
+                return true
+            }
+            if need {
+                let a = try? await call("ART", Art.self)
+                let img = a?.key == key ? a?.img.flatMap { Data(base64Encoded: $0) }.flatMap { UIImage(data: $0) } : nil
+                await MainActor.run {
+                    self.art = img
+                    if img == nil, self.artKey == key {
+                        self.artKey = ""
+                        if self.artTries <= 2 { DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.refresh() } }
+                    }
+                    self.updateNowPlaying()
+                }
+            }
+        }
+    }
+
+    func openLink(_ url: URL) -> Bool {
+        guard url.scheme == "padlink", url.host == "music",
+              let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+        else { return false }
+        if let q = items.first(where: { $0.name == "q" })?.value?.trimmingCharacters(in: .whitespacesAndNewlines), !q.isEmpty {
+            show("노트북에서 ‘\(q)’ 찾는 중…", keep: true)
+            Task {
+                do {
+                    let r = try await call("SAY \(Self.b64(q))", Page.self)
+                    await MainActor.run { self.show(r.note ?? (r.ok ? "틀었어요" : "못 틀었어요")) }
+                } catch {
+                    await MainActor.run { self.show("노트북에 닿지 않아요") }
+                }
+                refresh()
+            }
+            return true
+        }
+        guard let raw = items.first(where: { $0.name == "u" })?.value,
+              let start = raw.range(of: "https://music.apple.com")
+        else { return false }
+        let link = String(raw[start.lowerBound...].prefix { !$0.isWhitespace })
+        let next = items.contains { $0.name == "next" && $0.value == "1" }
+        show(next ? "노트북에 다음 곡으로 넣는 중…" : "노트북에서 트는 중…", keep: true)
+        Task {
+            do {
+                let r = try await call("LINK \(Self.b64(link))\(next ? " next" : "")", Page.self)
+                await MainActor.run { self.show(r.note ?? (r.ok ? "틀었어요" : "못 틀었어요")) }
+            } catch {
+                await MainActor.run { self.show("노트북에 닿지 않아요") }
+            }
+            refresh()
+        }
+        return true
+    }
+
+    func key(_ k: String) {
+        Task {
+            do {
+                let n = try await call("KEY \(k)", Now.self)
+                await MainActor.run {
+                    if n.ok {
+                        self.setNow(n, jump: true)
+                        self.refresh()
+                    } else { self.show(n.note ?? "못 했어요") }
+                }
+            } catch {
+                await MainActor.run { self.show("노트북에 닿지 않아요") }
+            }
+        }
+    }
+
+    func play(ctx: String, item: Item, next: Bool) {
+        show(next ? "다음 곡으로 넣는 중…" : "트는 중…", keep: true)
+        Task {
+            do {
+                let r = try await call("PLAY \(ctx) \(item.i) \(next ? "next" : "now") \(item.hint)", Page.self)
+                await MainActor.run { self.show(r.note ?? (r.ok ? "틀었어요" : "못 틀었어요")) }
+            } catch {
+                await MainActor.run { self.show("노트북에 닿지 않아요") }
+            }
+            refresh()
+        }
+    }
+
+    func playAll(ctx: String, shuffle: Bool) {
+        show("트는 중…", keep: true)
+        Task {
+            do {
+                let r = try await call("ALL \(ctx) \(shuffle ? "shuffle" : "play")", Page.self)
+                await MainActor.run { self.show(r.note ?? (r.ok ? "틀었어요" : "못 틀었어요")) }
+            } catch {
+                await MainActor.run { self.show("노트북에 닿지 않아요") }
+            }
+            refresh()
+        }
+    }
+
+    func show(_ text: String, keep: Bool = false) {
+        noteSeq += 1
+        let seq = noteSeq
+        note = text
+        if keep { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
+            if self?.noteSeq == seq { self?.note = "" }
+        }
+    }
+}
+
+
+struct MusicCard: View {
+    @ObservedObject var music = LaptopMusic.shared
+    var enabled = true
+    @State private var showPlayer = false
+
+    private var state: String { music.now?.state ?? "none" }
+    private var hasTrack: Bool { state == "playing" || state == "paused" }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
+                Image(systemName: "music.note").font(.title3).foregroundStyle(.tint).frame(minWidth: 28).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("노트북 음악").font(.headline)
+                    Text("노트북 Apple Music을 여기서 고르고 틀어요. 소리는 「스피커로 쓰기」로 들어요")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            Divider()
+            nowRow
+            NavigationLink(destination: MusicBrowser()) {
+                HStack(spacing: 12) {
+                    Image(systemName: "magnifyingglass").font(.title3).foregroundStyle(.tint).frame(minWidth: 28).accessibilityHidden(true)
+                    Text("곡 고르기").font(.subheadline)
+                    Spacer(minLength: 8)
+                    Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary).accessibilityHidden(true)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if !music.note.isEmpty {
+                Text(music.note).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .homeCard()
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.4)
+        .onAppear { music.watch(true) }
+        .onDisappear { music.watch(false) }
+        .musicPlayer($showPlayer)
+    }
+
+    private var nowRow: some View {
+        HStack(spacing: 12) {
+            HStack(spacing: 12) {
+                if hasTrack, let art = music.art {
+                    Image(uiImage: art).resizable().scaledToFill()
+                        .frame(width: 28, height: 28)
+                        .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                        .accessibilityHidden(true)
+                } else {
+                    Image(systemName: hasTrack ? "music.note" : "music.note.list")
+                        .font(.title3).foregroundStyle(.tint).frame(minWidth: 28)
+                        .accessibilityHidden(true)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    if hasTrack {
+                        Text(music.now?.title ?? "").font(.subheadline.weight(.semibold)).lineLimit(1)
+                        Text(music.now?.artistName ?? "").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    } else {
+                        Text(music.now == nil ? "노트북에 묻는 중" : "튼 곡이 없어요").font(.subheadline.weight(.semibold))
+                        Text("아래 「곡 고르기」에서 찾아 틀어 보세요").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                Spacer(minLength: 8)
+            }
+            .contentShape(Rectangle())
+            .onTapGesture { if hasTrack { showPlayer = true } }
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(hasTrack ? .isButton : [])
+            .accessibilityHint(hasTrack ? "크게 열어요" : "")
+            if hasTrack {
+                Button { music.key("toggle") } label: {
+                    Image(systemName: state == "playing" ? "pause.fill" : "play.fill").font(.title3).frame(minWidth: 28, minHeight: 28)
+                }
+                .accessibilityLabel(state == "playing" ? "일시정지" : "재생")
+                Button { music.key("next") } label: {
+                    Image(systemName: "forward.fill").font(.title3).frame(minWidth: 28, minHeight: 28)
+                }
+                .accessibilityLabel("다음 곡")
+            }
+        }
+        .buttonStyle(.borderless)
+    }
+}
+
+
+extension View {
+    func musicPlayer(_ shown: Binding<Bool>) -> some View {
+        background(PlayerPresenter(shown: shown))
+    }
+
+    @ViewBuilder func matchedArt(_ on: Bool, _ ns: Namespace.ID) -> some View {
+        if on { matchedGeometryEffect(id: "art", in: ns) } else { self }
+    }
+}
+
+extension UIFont {
+    static func player(_ size: CGFloat, _ weight: UIFont.Weight, _ style: UIFont.TextStyle) -> UIFont {
+        .systemFont(ofSize: max(size, UIFontMetrics(forTextStyle: style).scaledValue(for: size)), weight: weight)
+    }
+}
+
+struct RiseIn: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var shown = false
+    func body(content: Content) -> some View {
+        content
+            .opacity(shown ? 1 : 0)
+            .offset(y: shown || reduceMotion ? 0 : 32)
+            .onAppear {
+                withAnimation(.spring(response: 0.55, dampingFraction: 0.92).delay(0.08)) { shown = true }
+            }
+    }
+}
+
+struct MusicPlayer: View {
+    @ObservedObject var music = LaptopMusic.shared
+    @ObservedObject var speaker = Speaker.shared
+    @State private var scrub: Double?
+    @State private var showLyrics = false
+    @State private var showQueue = false
+    let close: (Bool) -> Void
+    @State private var tapPlaying: Bool?
+    @State private var tapSeq = 0
+    @State private var controlsHidden = false
+    @State private var hideToken = 0
+    @State private var touchStart: CGPoint = .zero
+    @State private var touchLowerHidden = false
+    @Namespace private var artNS
+
+    private func scheduleHide() {
+        hideToken += 1
+        let k = hideToken
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
+            guard k == hideToken, lyricsOn, scrub == nil, shownPlaying, hideAllowed else { return }
+            withAnimation(.easeInOut(duration: 0.45)) { controlsHidden = true }
+        }
+    }
+
+    private func revealControls(schedule: Bool = true) {
+        if controlsHidden { withAnimation(.easeInOut(duration: 0.4)) { controlsHidden = false } }
+        if schedule { scheduleHide() } else { hideToken += 1 }
+    }
+
+    private var lyricTapAllowed: Bool { !touchLowerHidden }
+
+    private var hideAllowed: Bool {
+        let b = UIScreen.main.bounds.size
+        return !(min(b.width, b.height) >= 700 && b.width > b.height)
+    }
+
+    private func lyricsTouch(_ height: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 0)
+            .onChanged { v in
+                guard v.startLocation != touchStart else { return }
+                touchStart = v.startLocation
+                touchLowerHidden = lyricsOn && controlsHidden && v.startLocation.y > height * 0.5
+            }
+            .onEnded { v in
+                guard lyricsOn else { return }
+                let tap = abs(v.translation.width) < 10 && abs(v.translation.height) < 10
+                if !controlsHidden { scheduleHide() }
+                else if tap && v.startLocation.y > height * 0.5 { revealControls() }
+            }
+    }
+
+    private var lyricsOn: Bool { showLyrics && !music.noLyrics }
+    private var state: String { music.now?.state ?? "none" }
+    private var playing: Bool { state == "playing" }
+    private var shownPlaying: Bool { tapPlaying ?? playing }
+
+    var body: some View {
+        GeometryReader { geo in
+            let tall = geo.size.height > 700
+            let side = max(120, min(geo.size.width - 48, geo.size.height - (tall ? 400 : 333), 420))
+            if geo.size.width >= 700 {
+                padLayout(geo.size, geo.safeAreaInsets)
+            } else {
+            VStack(spacing: 0) {
+                grabber(classicLook ? 36 : 60, height: classicLook ? 5 : 4, top: tall ? 7 : 22)
+                if lyricsOn || showQueue {
+                    miniHeader(phone: true).padding(.top, 22).frame(maxWidth: 420)
+                }
+                if lyricsOn {
+                    lyricsView(big: false, gap: 70, fixedMask: true).frame(maxWidth: 420).modifier(RiseIn())
+                } else if showQueue {
+                    queueView.frame(maxWidth: 420).modifier(RiseIn())
+                } else {
+                    Spacer(minLength: 12)
+                    liveArtwork(side, pausedScale: 0.73, matched: true).padding(.bottom, tall ? 22 : 8)
+                    Spacer(minLength: 20)
+                }
+                if !(lyricsOn && controlsHidden) {
+                    VStack(spacing: 0) {
+                        if !lyricsOn && !showQueue {
+                            titleBlock(Self.playerTitle(20.5, .semibold), Self.playerTitle(20.5, .regular), spacing: -1, bleed: 16, actions: true)
+                                .padding(.bottom, tall ? 23 : 7)
+                        }
+                        progress
+                        controls.padding(.top, tall ? 29 : -6)
+                        volume.padding(.top, tall ? 44 : 4)
+                        bottomBar.padding(.top, tall ? 18 : 0)
+                    }
+                    .frame(maxWidth: 420)
+                    .padding(.top, lyricsOn || showQueue ? 12 : 0)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+                Color.clear.frame(height: tall ? 10 : 9)
+            }
+            .padding(.horizontal, 32)
+            .frame(width: geo.size.width, height: geo.size.height)
+            .contentShape(Rectangle())
+            .simultaneousGesture(lyricsTouch(geo.size.height), including: lyricsOn ? .all : .subviews)
+            }
+        }
+        .animation(.spring(response: 0.5, dampingFraction: 0.9), value: lyricsOn)
+        .animation(.spring(response: 0.5, dampingFraction: 0.9), value: showQueue)
+        .background(backdrop.ignoresSafeArea())
+        .background(PullToClose { close(false) })
+        .environment(\.colorScheme, .dark)
+        .autoHideHomeIndicator()
+        .onAppear {
+            music.watch(true)
+            music.loadModes()
+        }
+        .onDisappear { music.watch(false) }
+        .onChange(of: playing) { p in
+            if tapPlaying == p { tapPlaying = nil }
+            if !p { revealControls(schedule: false) } else if lyricsOn { scheduleHide() }
+        }
+        .onChange(of: lyricsOn) { on in
+            if on { scheduleHide() } else { hideToken += 1; controlsHidden = false }
+        }
+        .onChange(of: music.now?.title) { _ in
+            music.forgetNoLyrics()
+            if showLyrics { music.loadLyrics() }
+            if showQueue { music.loadQueue() }
+        }
+        .onChange(of: "\(music.shuffle)|\(music.repeatMode)") { _ in
+            if showQueue { DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { music.loadQueue(keepNote: true) } }
+        }
+    }
+
+    private func grabber(_ width: CGFloat, height: CGFloat = 5, top: CGFloat = 10) -> some View {
+        Capsule().fill(Color.white.opacity(0.35)).frame(width: width, height: height)
+            .frame(width: max(120, width + 40), height: top + height, alignment: .bottom)
+            .contentShape(Rectangle().inset(by: -10))
+            .onTapGesture { close(true) }
+            .accessibilityElement()
+            .accessibilityLabel("플레이어 닫기")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { close(true) }
+    }
+
+
+    @ViewBuilder private func padLayout(_ size: CGSize, _ inset: EdgeInsets) -> some View {
+        if size.height > size.width { padPortrait(size, inset) } else { padLandscape(size) }
+    }
+
+    private func padPortrait(_ size: CGSize, _ inset: EdgeInsets) -> some View {
+        let open = lyricsOn || showQueue
+        let screenH = size.height + inset.top + inset.bottom
+        func y(_ fromTop: CGFloat) -> CGFloat { fromTop - inset.top }
+        let w = max(300, min(size.width * 0.848, screenH - 498))
+        let cx = size.width / 2
+        let hide = lyricsOn && controlsHidden
+        let top = y(84)
+        let progressY = y(screenH - 286.4), playY = y(screenH - 202.4), volumeY = y(screenH - 118.7), barY = y(screenH - 52.4)
+        let upperH = max(100, (hide ? barY + 22 : progressY - 12 - (open ? 12 : 14)) - top)
+        return ZStack(alignment: .topLeading) {
+            grabber(60, height: 4, top: 0).position(x: cx, y: y(45))
+            Group {
+                if open {
+                    VStack(spacing: 0) {
+                        miniHeader(matched: true)
+                        Group {
+                            if lyricsOn {
+                                lyricsView(big: true, gap: 184, fixedMask: true)
+                            } else {
+                                VStack(spacing: 0) {
+                                    sectionLine.padding(.top, 2)
+                                    padQueue.padding(.top, 10)
+                                }
+                            }
+                        }
+                        .frame(maxHeight: .infinity)
+                        .padding(.top, 12)
+                        .transition(.opacity)
+                        .modifier(RiseIn())
+                    }
+                } else {
+                    VStack(spacing: 0) {
+                        liveArtwork(w, pausedScale: 0.73, matched: true)
+                        Spacer(minLength: 50)
+                        titleBlock(Self.playerTitle(21, .semibold), Self.playerTitle(21, .regular), spacing: 1, bleed: 26, actions: true)
+                    }
+                }
+            }
+            .frame(width: w, height: upperH, alignment: .top)
+            .position(x: cx, y: top + upperH / 2)
+            if !hide {
+                Group {
+                    progress.frame(width: w, height: 44, alignment: .top).position(x: cx, y: progressY - 12 + 22)
+                    padControls(w).position(x: cx, y: playY)
+                    volume.frame(width: w, height: 24).position(x: cx, y: volumeY)
+                    HStack(spacing: 70) {
+                        lyricsButton
+                        airplayButton(name: false)
+                        queueButton(badge: false)
+                    }
+                    .frame(height: 44)
+                    .position(x: cx, y: barY)
+                }
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .frame(width: size.width, height: size.height, alignment: .topLeading)
+        .contentShape(Rectangle())
+        .simultaneousGesture(lyricsTouch(size.height), including: lyricsOn ? .all : .subviews)
+    }
+
+    private func padLandscape(_ size: CGSize) -> some View {
+        let open = lyricsOn || showQueue
+        let w = max(260,min(size.width * 0.401, size.height - 418))
+        let lead = size.width * 0.038
+        let panelX = lead + w + size.width * 0.0535
+        let panelW = max(200, size.width * (1 - 0.053) - panelX)
+        let barH: CGFloat = 55
+        return ZStack(alignment: .topLeading) {
+            padColumn(w)
+                .frame(width: size.width, height: size.height)
+                .offset(x: open ? lead + w / 2 - size.width / 2 : 0)
+            if open {
+                Group {
+                    if lyricsOn { lyricsView(big: true, gap: 241, fixedMask: false) } else { padQueue }
+                }
+                .frame(width: panelW + (lyricsOn ? 36 : 0), height: max(100, size.height - 66 - barH - 10), alignment: .top)
+                .offset(x: panelX - (lyricsOn ? 20 : 0), y: 66)
+                .transition(.opacity.combined(with: .offset(x: 48)))
+            }
+            HStack(spacing: 11) {
+                airplayButton(name: false)
+                Spacer()
+                lyricsButton
+                queueButton(badge: false)
+            }
+            .padding(.leading, size.width * 0.031)
+            .padding(.trailing, size.width * 0.036)
+            .frame(width: size.width, height: 44)
+            .offset(y: size.height - barH + 5)
+            grabber(60, height: 4).padding(.top, 2).frame(width: size.width)
+        }
+        .frame(width: size.width, height: size.height, alignment: .topLeading)
+    }
+
+    private func padColumn(_ w: CGFloat, matched: Bool = false) -> some View {
+        VStack(spacing: 0) {
+            liveArtwork(w, pausedScale: 0.73, matched: matched)
+            titleBlock(Self.playerTitle(21, .semibold), Self.playerTitle(21, .regular), spacing: 1, bleed: 26, actions: true)
+                .padding(.top, 50)
+            progress.padding(.top, 14)
+            padControls(w).padding(.top, 9)
+            volume.padding(.top, 24)
+        }
+        .frame(width: w)
+        .padding(.top, 20)
+    }
+
+    private func padControls(_ cw: CGFloat) -> some View {
+        let w = min(cw, 548)
+        return ZStack {
+            modeButton("shuffle", on: music.shuffle, label: "임의 재생") { music.toggleShuffle() }
+                .accessibilityValue(music.shuffle ? "켬" : "끔")
+                .offset(x: -w * 0.336)
+            skipButton(prev: true).offset(x: -w * 0.1915)
+            playButton(shownPlaying ? 50 : 43)
+            skipButton(prev: false).offset(x: w * 0.1915)
+            modeButton(music.repeatMode == "one" ? "repeat.1" : "repeat", on: music.repeatMode != "off", label: "반복") { music.cycleRepeat() }
+                .accessibilityValue(["all": "전체 반복", "one": "한 곡 반복"][music.repeatMode] ?? "끔")
+                .offset(x: w * 0.336)
+        }
+        .frame(width: w, height: 64)
+        .foregroundStyle(.primary)
+    }
+
+    private var padQueue: some View {
+        let (mine, auto) = queueParts
+        let one = music.repeatMode == "one"
+        let rows = !one && (!mine.isEmpty || !auto.isEmpty)
+        let hasMine = !mine.isEmpty && !one
+        let album = hasMine ? Self.albumOf(mine) : nil
+        let title = hasMine && album == nil ? "대기 목록" : "계속 재생"
+        let sub: String? = autoLaterNote ?? (hasMine ? album.map { "제공: \($0)" } : (rows && !auto.isEmpty ? "비슷한 음악 자동 재생 중" : nil))
+        return GeometryReader { g in
+            ScrollViewReader { proxy in
+                ScrollView(showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        if !music.history.isEmpty {
+                            VStack(alignment: .leading, spacing: 0) {
+                                historyHeader.opacity(pinned == .history ? 0 : 1)
+                                queueRows(music.history, hist: true).padding(.bottom, 18)
+                            }
+                            .background(queueFrame(.history))
+                        }
+                        VStack(alignment: .leading, spacing: 0) {
+                            continueHeader(title: title, sub: sub).opacity(pinned == .queue ? 0 : 1)
+                            if hasMine {
+                                queueRows(mine).padding(.bottom, 11)
+                            }
+                            if hasMine && !auto.isEmpty {
+                                sectionLine.padding(.bottom, 12)
+                                VStack(alignment: .leading, spacing: 0) {
+                                    autoHeader.opacity(pinned == .auto ? 0 : 1)
+                                    queueRows(auto)
+                                }
+                                .background(queueFrame(.auto))
+                            } else if one {
+                                Label("1곡 반복 재생 중", systemImage: "repeat.1")
+                                    .font(.subheadline).foregroundStyle(.secondary)
+                                    .frame(maxWidth: .infinity).padding(.top, 34)
+                            } else if auto.isEmpty {
+                                queueMessage.frame(maxWidth: .infinity).padding(.top, rows ? 40 : g.size.height * 0.3)
+                            } else {
+                                queueRows(auto)
+                            }
+                        }
+                        .padding(.bottom, 24)
+                        .frame(minHeight: g.size.height, alignment: .top)
+                        .background(queueFrame(.queue))
+                        .id("now")
+                    }
+                }
+                .coordinateSpace(name: "queue")
+                .onPreferenceChange(QueueFrameKey.self) { f in
+                    func passed(_ part: QueuePart) -> Bool {
+                        guard let r = f[part] else { return false }
+                        return r.minY < -0.5 && r.maxY > 60
+                    }
+                    let p: QueuePart? = passed(.auto) ? .auto : passed(.queue) ? .queue : passed(.history) ? .history : nil
+                    if p != pinned { pinned = p }
+                }
+                .mask(LinearGradient(stops: Self.queueMask(top: pinned == nil ? 0 : pinned == .history ? 40 : 46, height: g.size.height),
+                                     startPoint: .top, endPoint: .bottom))
+                .overlay(alignment: .top) {
+                    Group {
+                        if pinned == .history { historyHeader }
+                        else if pinned == .queue { continueHeader(title: title, sub: sub) }
+                        else if pinned == .auto { autoHeader }
+                    }
+                    .contentShape(Rectangle())
+                    .onTapGesture {}
+                }
+                .onAppear {
+                    music.loadHistory()
+                    proxy.scrollTo("now", anchor: .top)
+                }
+                .onChange(of: music.history.count) { _ in proxy.scrollTo("now", anchor: .top) }
+                .onChange(of: music.now?.title) { _ in music.loadHistory() }
+            }
+        }
+    }
+
+    @State private var pinned: QueuePart?
+
+    private func queueFrame(_ part: QueuePart) -> some View {
+        GeometryReader { g in
+            Color.clear.preference(key: QueueFrameKey.self, value: [part: g.frame(in: .named("queue"))])
+        }
+    }
+
+    private var autoHeader: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Label("자동 재생", systemImage: "infinity").font(.headline).accessibilityAddTraits(.isHeader)
+            Text("비슷한 음악을 계속 재생합니다.").font(.footnote).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.bottom, 10)
+    }
+
+    static var explicitBadge: some View {
+        Text("19")
+            .font(.system(size: 8, weight: .bold))
+            .foregroundStyle(Color.black.opacity(0.8))
+            .frame(width: 13, height: 13)
+            .background(Circle().fill(Color.white.opacity(0.55)))
+            .fixedSize()
+            .accessibilityLabel("청소년 이용불가")
+    }
+
+    private var sectionLine: some View {
+        Rectangle().fill(Color.white.opacity(0.15)).frame(height: 0.5).accessibilityHidden(true)
+    }
+
+    static func albumOf(_ rows: [LaptopMusic.Item]) -> String? {
+        guard rows.count >= 2 else { return nil }
+        let names = Set(rows.map { item -> String in
+            let parts = item.s.components(separatedBy: " — ")
+            return parts.count > 1 ? parts.dropFirst().joined(separator: " — ") : ""
+        })
+        guard names.count == 1, let name = names.first, !name.isEmpty else { return nil }
+        return name
+    }
+
+    static func queueMask(top head: CGFloat, height: CGFloat) -> [Gradient.Stop] {
+        let h = max(height, 100)
+        let top: [Gradient.Stop] = head > 0
+            ? [Gradient.Stop(color: .clear, location: 0), Gradient.Stop(color: .clear, location: head / h), Gradient.Stop(color: .black, location: (head + 8) / h)]
+            : [Gradient.Stop(color: .black, location: 0)]
+        return top + [Gradient.Stop(color: .black, location: 0.94), Gradient.Stop(color: .clear, location: 1)]
+    }
+
+    private var historyHeader: some View {
+        HStack {
+            Text("기록").font(.headline).accessibilityAddTraits(.isHeader)
+            Spacer()
+            Button("지우기") { music.clearHistory() }
+                .font(.body).foregroundStyle(.secondary).buttonStyle(.plain)
+        }
+        .frame(minHeight: 37)
+    }
+
+    private func continueHeader(title: String, sub: String?) -> some View {
+        HStack(alignment: .center) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.headline).accessibilityAddTraits(.isHeader)
+                if let sub { Text(sub).font(.footnote).foregroundStyle(.secondary) }
+            }
+            Spacer(minLength: 12)
+            queuePill("infinity", on: music.queueAuto == true, label: "자동 재생", busy: autoWaiting, width: 71) { music.toggleAuto() }
+                .disabled(autoWaiting)
+                .accessibilityValue(music.autoBusy ? "바꾸는 중이에요" : (music.queueAuto == true ? "켬" : "끔"))
+        }
+        .padding(.bottom, 10)
+    }
+
+    @ViewBuilder private var queueMessage: some View {
+        if music.queueLoading && music.queue.isEmpty {
+            HStack(spacing: 10) {
+                ProgressView()
+                Text("불러오는 중이에요").font(.subheadline).foregroundStyle(.secondary)
+            }
+            .accessibilityElement(children: .combine)
+        } else if !music.queueNote.isEmpty && music.queueAuto != false {
+            Text(music.queueNote).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+        } else if music.queueAuto == true {
+            Text("대기 곡이 끝나면 비슷한 음악을 이어 틀어요").font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+        } else {
+            (Text("음악을 계속 재생하려면 ") + Text(Image(systemName: "infinity")) + Text(" 자동 재생을 켜세요"))
+                .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+        }
+    }
+
+    private var autoLaterNote: String? {
+        guard music.autoLater, let on = music.queueAuto else { return nil }
+        return on ? "이 곡이 끝나면 자동 재생이 켜져요" : "이 곡이 끝나면 자동 재생이 꺼져요"
+    }
+
+    private var autoWaiting: Bool { music.autoBusy || (music.queueLoading && music.queueAuto == nil) }
+
+    private var queueParts: ([LaptopMusic.Item], [LaptopMusic.Item]) {
+        let all = music.queue.filter { ($0.g ?? "") != "자동 재생" }
+        let again = music.repeatMode == "all" ? all.firstIndex(where: { $0.t == music.now?.title }) : nil
+        let mine = again.map { Array(all[..<$0]) } ?? all
+        let auto = music.queue.filter { ($0.g ?? "") == "자동 재생" }
+        return (mine, auto)
+    }
+
+    private func queueRows(_ rows: [LaptopMusic.Item], separators: Bool = true, hist: Bool = false) -> some View {
+        let busy = hist ? music.historyBusy : music.queueBusy
+        return VStack(spacing: 0) {
+            ForEach(Array(rows.enumerated()), id: \.element.id) { n, item in
+                Button { if hist { music.playHistory(item) } else { music.playQueue(item) } } label: {
+                    HStack(spacing: 12) {
+                        ZStack {
+                            Color.white.opacity(0.1)
+                            if let a = item.a, let url = URL(string: a) { CoverImage(url: url) }
+                            else { Image(systemName: "music.note").foregroundStyle(.secondary) }
+                        }
+                        .frame(width: 48, height: 48)
+                        .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                        .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Text(item.t).font(.body).lineLimit(1)
+                                if item.e == true { Self.explicitBadge }
+                            }
+                            let artist = item.s.components(separatedBy: " — ").first ?? item.s
+                            if !artist.isEmpty {
+                                Text(artist).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                        }
+                        Spacer(minLength: 8)
+                        if busy == item.i { ProgressView() }
+                    }
+                    .frame(height: 56)
+                    .overlay(alignment: .bottom) {
+                        if separators, n < rows.count - 1 {
+                            Rectangle().fill(Color.white.opacity(0.15)).frame(height: 0.5).padding(.leading, 60)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(busy != nil)
+                .accessibilityElement(children: .combine)
+                .accessibilityValue(busy == item.i ? "트는 중이에요" : "")
+            }
+        }
+    }
+
+    private func togglePlay() {
+        tapPlaying = !shownPlaying
+        tapSeq += 1
+        let seq = tapSeq
+        music.key("toggle")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { if tapSeq == seq { tapPlaying = nil } }
+    }
+
+    private func playButton(_ size: CGFloat = 44) -> some View {
+        Button { togglePlay() } label: {
+            Image(systemName: shownPlaying ? "pause.fill" : "play.fill").font(.system(size: size))
+                .replaceSymbolEffect()
+                .frame(width: 64, height: 64)
+        }
+        .buttonStyle(PlayerPress())
+        .accessibilityLabel(shownPlaying ? "일시정지" : "재생")
+        .keyboardShortcut(.space, modifiers: [])
+        .background(volumeKeys)
+    }
+
+    private var volumeKeys: some View {
+        ZStack {
+            Button("") { SystemVolume.shared.set(SystemVolume.shared.level + 1.0 / 16) }.keyboardShortcut(.upArrow, modifiers: .command)
+            Button("") { SystemVolume.shared.set(SystemVolume.shared.level - 1.0 / 16) }.keyboardShortcut(.downArrow, modifiers: .command)
+        }
+        .opacity(0)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private func skipButton(prev: Bool, size: CGFloat = 30) -> some View {
+        Button { music.key(prev ? "prev" : "next") } label: {
+            Image(systemName: prev ? "backward.fill" : "forward.fill").font(.system(size: size)).frame(width: 64, height: 64)
+        }
+        .buttonStyle(PlayerPress())
+        .accessibilityLabel(prev ? "이전 곡" : "다음 곡")
+        .keyboardShortcut(prev ? .leftArrow : .rightArrow, modifiers: .command)
+    }
+
+    private func liveArtwork(_ side: CGFloat, pausedScale: CGFloat, matched: Bool = false) -> some View {
+        artwork(shownPlaying ? side : side * pausedScale, lifted: shownPlaying, matched: matched)
+            .animation(shownPlaying ? .spring(response: 0.5, dampingFraction: 0.6)
+                                    : .spring(response: 0.42, dampingFraction: 1), value: shownPlaying)
+            .frame(width: side, height: side)
+    }
+
+
+    private var queueView: some View {
+        let (mine, auto) = queueParts
+        let emptyOff = mine.isEmpty && auto.isEmpty && !music.queueLoading && music.queueAuto == false
+        return VStack(spacing: 8) {
+            queuePills.padding(.top, 14)
+            if let note = autoLaterNote {
+                Text(note).font(.footnote).foregroundStyle(.secondary).frame(maxWidth: .infinity)
+            }
+            if emptyOff {
+                GeometryReader { g in
+                    queueMessage.frame(maxWidth: .infinity).position(x: g.size.width / 2, y: g.size.height * 0.3)
+                }
+            } else {
+            GeometryReader { g in
+            ScrollViewReader { proxy in
+            ScrollView(showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 0) {
+                if !music.history.isEmpty {
+                    historyHeader.padding(.top, 12)
+                    queueRows(music.history, separators: false, hist: true).padding(.bottom, 8)
+                }
+                VStack(alignment: .leading, spacing: 10) {
+                    if music.queueLoading && music.queue.isEmpty {
+                        HStack(spacing: 10) {
+                            ProgressView()
+                            Text("불러오는 중이에요").font(.subheadline).foregroundStyle(.secondary)
+                        }
+                        .accessibilityElement(children: .combine)
+                    } else if !music.queueNote.isEmpty {
+                        Text(music.queueNote).font(.subheadline).foregroundStyle(.secondary)
+                    }
+                    if !mine.isEmpty { queueSection("다음 재생", nil, mine) }
+                    if !auto.isEmpty { queueSection("계속 재생", "비슷한 음악 자동 재생 중", auto) }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 12)
+                .frame(minHeight: g.size.height, alignment: .top)
+                .id("now")
+            }
+            }
+            .onAppear {
+                music.loadHistory()
+                proxy.scrollTo("now", anchor: .top)
+            }
+            .onChange(of: music.history.count) { _ in proxy.scrollTo("now", anchor: .top) }
+            .onChange(of: music.now?.title) { _ in music.loadHistory() }
+            }
+            }
+            .mask(LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .black, location: 0.94),
+                                         .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom))
+            }
+        }
+        .frame(maxHeight: .infinity)
+    }
+
+    private var queuePills: some View {
+        HStack(spacing: 13) {
+            queuePill("shuffle", on: music.shuffle, label: "임의 재생") { music.toggleShuffle() }
+                .accessibilityValue(music.shuffle ? "켬" : "끔")
+            queuePill(music.repeatMode == "one" ? "repeat.1" : "repeat", on: music.repeatMode != "off", label: "반복") { music.cycleRepeat() }
+                .accessibilityValue(["all": "전체 반복", "one": "한 곡 반복"][music.repeatMode] ?? "끔")
+            queuePill("infinity", on: music.queueAuto == true, label: "자동 재생", busy: autoWaiting) { music.toggleAuto() }
+                .disabled(autoWaiting)
+                .accessibilityValue(music.autoBusy ? "바꾸는 중이에요" : (music.queueAuto == true ? "켬" : "끔"))
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private func queuePill(_ symbol: String, on: Bool, label: String, busy: Bool = false, width: CGFloat? = nil, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            ZStack {
+                if busy { ProgressView().tint(on ? Color.gray : Color.white) }
+                else { Self.cutout(Image(systemName: symbol).font(.system(size: 17, weight: .semibold)), on: on) }
+            }
+            .frame(minWidth: width, maxWidth: width ?? .infinity, minHeight: 37, maxHeight: 37)
+            .background(Capsule().fill(on ? Color.white.opacity(0.85) : (width == nil ? Color.white.opacity(0.12) : Color.black.opacity(0.16))))
+            .compositingGroup()
+            .animation(.easeOut(duration: 0.25), value: on)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+    }
+
+    @ViewBuilder static func cutout<V: View>(_ icon: V, on: Bool) -> some View {
+        if on { icon.foregroundStyle(Color.black).blendMode(.destinationOut) }
+        else { icon.foregroundStyle(Color.white) }
+    }
+
+    private func queueSection(_ title: String, _ sub: String?, _ rows: [LaptopMusic.Item]) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.headline).accessibilityAddTraits(.isHeader)
+                if let sub = sub { Text(sub).font(.subheadline).foregroundStyle(.secondary) }
+            }
+            .padding(.top, 6)
+            queueRows(rows, separators: false)
+        }
+    }
+
+    private func miniHeader(phone: Bool = false, matched: Bool = false) -> some View {
+        HStack(spacing: 12) {
+            ZStack {
+                Color.white.opacity(0.08)
+                if let art = music.art {
+                    Image(uiImage: art).resizable().scaledToFill()
+                } else {
+                    Image(systemName: "music.note").foregroundStyle(.secondary)
+                }
+            }
+            .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .matchedArt(phone || matched, artNS)
+            .frame(width: 72, height: 72)
+            .accessibilityHidden(true)
+            .zIndex(1)
+            if phone {
+                titleBlock(Font(UIFont.player(15, .semibold, .subheadline)), Font(UIFont.player(13, .regular, .footnote)),
+                           spacing: -1, bleed: 12, actions: true).modifier(RiseIn())
+            } else {
+                titleBlock(Font(UIFont.player(17, .semibold, .headline)), Font(UIFont.player(15, .regular, .subheadline)),
+                           spacing: 0, bleed: 12, actions: true).modifier(RiseIn())
+            }
+        }
+    }
+
+    private func lyricsView(big: Bool, gap: CGFloat, fixedMask: Bool) -> some View {
+        Group {
+            if !music.lyricsTimes.isEmpty {
+                SyncedLyrics(lines: music.lyrics, times: music.lyricsTimes, words: music.lyricsWords, topGap: gap, big: big,
+                             tapAllowed: { lyricTapAllowed })
+            } else {
+                ScrollView(showsIndicators: true) {
+                    VStack(alignment: .leading, spacing: big ? 2 : 3) {
+                        if music.lyrics.isEmpty {
+                            Text(music.lyricsNote).font(.body).foregroundStyle(.secondary)
+                        } else {
+                            ForEach(Array(music.lyrics.enumerated()), id: \.offset) { _, line in
+                                Text(line.isEmpty ? " " : line).font(Font(big ? UIFont.player(20, .bold, .title3) : UIFont.player(17, .bold, .body)))
+                                    .foregroundStyle(Color.white.opacity(0.92))
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .accessibilityHidden(line.isEmpty)
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, !fixedMask ? 5 : big ? 10 : 20)
+                    .padding(.bottom, fixedMask ? 110 : 24)
+                }
+            }
+        }
+        .mask(lyricsMask(fixed: fixedMask, synced: !music.lyricsTimes.isEmpty)
+                .padding(.horizontal, -24))
+        .frame(maxHeight: .infinity)
+    }
+
+    @ViewBuilder private func lyricsMask(fixed: Bool, synced: Bool) -> some View {
+        if !fixed {
+            LinearGradient(stops: [.init(color: synced ? .clear : .black, location: 0), .init(color: .black, location: 0.06),
+                                   .init(color: .black, location: 0.92), .init(color: .clear, location: 1)],
+                           startPoint: .top, endPoint: .bottom)
+        } else {
+            VStack(spacing: 0) {
+                LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom).frame(height: synced ? 56 : 16)
+                Color.black
+                LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 110)
+            }
+        }
+    }
+
+    private var bottomBar: some View {
+        HStack {
+            lyricsButton
+            Spacer()
+            airplayButton(name: true)
+            Spacer()
+            queueButton(badge: true)
+        }
+        .padding(.horizontal, narrowPhone ? 4 : 27)
+    }
+
+    private var narrowPhone: Bool { UIScreen.main.bounds.width < 340 }
+    private var tallPhone: Bool { UIDevice.current.userInterfaceIdiom == .phone && !narrowPhone }
+
+    private var lyricsButton: some View {
+        barButton(lyricsOn ? "quote.bubble.fill" : "quote.bubble", on: lyricsOn,
+                  label: music.noLyrics ? "가사 없음" : lyricsOn ? "가사 닫기" : "가사") {
+            showLyrics.toggle()
+            if showLyrics { showQueue = false; music.loadLyrics() }
+        }
+        .disabled(music.noLyrics)
+        .opacity(music.noLyrics ? 0.5 : 1)
+    }
+
+    private func airplayButton(name showName: Bool) -> some View {
+        let port = speaker.trimPort
+        let builtIn = AVAudioSession.sharedInstance().currentRoute.outputs.first?.portType == .builtInSpeaker
+        let out = AVAudioSession.sharedInstance().currentRoute.outputs.first
+        return Group {
+            if speaker.on && showName && !builtIn && out != nil && !classicLook {
+                outputPill(out!)
+            } else if speaker.on {
+                RoutePicker(tint: UIColor.white.withAlphaComponent(0.6), active: UIColor.white.withAlphaComponent(0.6)).frame(width: 44, height: 44)
+                    .scaleEffect(tallPhone ? 1.11 : 1)
+                    .accessibilityLabel("소리 나갈 곳")
+            } else {
+                Image(systemName: "airplayaudio").font(.system(size: tallPhone ? 21 : 19, weight: .medium))
+                    .frame(width: 44, height: 44)
+                    .foregroundStyle(Color.white.opacity(0.3))
+                    .accessibilityLabel("소리 나갈 곳")
+                    .accessibilityValue("스피커로 쓰기를 켜면 고를 수 있어요")
+            }
+        }
+        .overlay(alignment: .bottom) {
+            if showName && speaker.on && !builtIn && !port.isEmpty {
+                Text(port.uppercased())
+                    .font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                    .lineLimit(1).fixedSize()
+                    .offset(y: classicLook ? 9.5 : 14)
+                    .accessibilityHidden(true)
+            }
+        }
+    }
+
+    private func outputPill(_ out: AVAudioSessionPortDescription) -> some View {
+        let kind: String
+        switch out.portType {
+        case .headphones, .usbAudio: kind = "headphones"
+        case .carAudio: kind = "car.fill"
+        case .HDMI: kind = "tv"
+        case .airPlay: kind = "hifispeaker.2.fill"
+        default: kind = "hifispeaker.fill"
+        }
+        return HStack(spacing: 0) {
+            Image(systemName: kind).frame(maxWidth: .infinity)
+            Rectangle().fill(Color.white.opacity(0.12)).frame(width: 1)
+            Image(systemName: "shareplay").frame(maxWidth: .infinity)
+        }
+        .font(.system(size: 17, weight: .medium))
+        .foregroundStyle(Color.white.opacity(0.62))
+        .frame(width: 97, height: 32)
+        .background(Capsule().fill(Color.white.opacity(0.1)))
+        .accessibilityHidden(true)
+        .overlay(RoutePicker(tint: .clear, active: .clear).accessibilityLabel("소리 나갈 곳").accessibilityValue(out.portName))
+        .frame(height: 44)
+    }
+
+    private func queueButton(badge showBadge: Bool) -> some View {
+            barButton("list.bullet", on: showQueue, label: showQueue ? "재생 대기 닫기" : "재생 대기") {
+                showQueue.toggle()
+                if showQueue { showLyrics = false; music.loadQueue() }
+            }
+            .overlay(alignment: .topTrailing) {
+                if showBadge, !showQueue, let badge = modeBadge {
+                    Image(systemName: badge).font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(Color.white)
+                        .frame(width: 22, height: 22)
+                        .background(Circle().fill(Color.white.opacity(0.25)))
+                        .offset(x: 8, y: -8)
+                        .accessibilityHidden(true)
+                }
+            }
+            .accessibilityValue(!showBadge || modeBadge == nil ? "" : [music.shuffle ? "임의 재생 켬" : nil,
+                                                         ["all": "전체 반복", "one": "한 곡 반복"][music.repeatMode]].compactMap { $0 }.joined(separator: ", "))
+    }
+
+    private var modeBadge: String? {
+        if music.repeatMode == "one" { return "repeat.1" }
+        if music.repeatMode == "all" { return "repeat" }
+        return music.shuffle ? "shuffle" : nil
+    }
+
+    private func barButton(_ symbol: String, on: Bool, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Self.cutout(Image(systemName: symbol).font(.system(size: 19, weight: .medium)), on: on)
+                .opacity(on ? 1 : 0.5)
+                .frame(width: 44, height: 44)
+                .background(Circle().fill(Color.white.opacity(on ? 0.55 : 0)).frame(width: 38, height: 38))
+                .compositingGroup()
+                .animation(.easeOut(duration: 0.2), value: on)
+                .playerHover()
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+    }
+
+    private func modeButton(_ symbol: String, on: Bool, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.system(size: 16, weight: .semibold))
+                .replaceSymbolEffect()
+                .foregroundStyle(Color.white.opacity(on ? 1 : 0.25))
+                .shadow(color: Color.white.opacity(on ? 0.45 : 0), radius: on ? 3 : 0)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+                .playerHover()
+                .animation(.easeOut(duration: 0.35), value: on)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+    }
+
+    private func artwork(_ side: CGFloat, lifted: Bool = true, matched: Bool = false) -> some View {
+        ZStack {
+            Color.white.opacity(0.08)
+            if let art = music.art {
+                Image(uiImage: art).resizable().scaledToFill()
+            } else {
+                Image(systemName: "music.note").font(.system(size: side / 4)).foregroundStyle(.secondary)
+            }
+        }
+        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .matchedArt(matched, artNS)
+        .frame(width: side, height: side)
+        .shadow(color: .black.opacity(lifted ? 0.4 : 0.22), radius: lifted ? 28 : 14, y: lifted ? 14 : 6)
+        .accessibilityHidden(true)
+    }
+
+    private var backdrop: some View {
+        ZStack {
+            FlowBackdrop(art: music.art, playing: playing)
+            LinearGradient(colors: [.black.opacity(0.1), .black.opacity(0.5)], startPoint: .top, endPoint: .bottom)
+        }
+    }
+
+    private func titleBlock(_ titleFont: Font, _ artistFont: Font, spacing: CGFloat, bleed: CGFloat = 0, actions: Bool = false) -> some View {
+        HStack(spacing: 5) {
+            VStack(alignment: .leading, spacing: spacing) {
+                MarqueeText(text: music.now?.title ?? "", font: titleFont, bleed: bleed)
+                    .id(music.now?.title ?? "")
+                MarqueeText(text: music.now?.artistName ?? "", font: artistFont, secondary: true, bleed: bleed)
+                    .id("\(music.now?.title ?? "")|\(music.now?.artistName ?? "")")
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+            if actions { titleActions.offset(x: 7) }
+        }
+    }
+
+    private static func playerTitle(_ size: CGFloat, _ weight: UIFont.Weight) -> Font {
+        Font(UIFont.player(size, weight, .title2))
+    }
+
+    @State private var actBusy: String?
+    @State private var actNote = ""
+    @State private var shareURL: URL?
+
+    private var titleActions: some View {
+        let fav = music.favorite
+        return HStack(spacing: 5) {
+            if !classicLook { Button { act("fav") } label: {
+                ZStack {
+                    if actBusy == "fav" { ProgressView() }
+                    else { Image(systemName: fav ? "star.fill" : "star").font(.system(size: 21, weight: .regular)) }
+                }
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(PlayerPress(circle: 40))
+            .disabled(actBusy != nil)
+            .accessibilityLabel(fav ? "즐겨찾기 끄기" : "즐겨찾기") }
+            Menu {
+                ControlGroup {
+                    Button { act("add") } label: { Label("추가", systemImage: "plus.circle.fill") }
+                    Button { act("fav") } label: { Label("즐겨찾기", systemImage: fav ? "star.fill" : "star") }
+                    Button { act("link") } label: { Label("공유", systemImage: "square.and.arrow.up") }
+                }
+                Button { act("station") } label: { Label("스테이션 생성", systemImage: "dot.radiowaves.left.and.right") }
+                Button { act("less") } label: { Label("제안 줄이기", systemImage: "hand.thumbsdown") }
+            } label: {
+                ZStack {
+                    if actBusy != nil && actBusy != "fav" { ProgressView() }
+                    else { Image(systemName: "ellipsis").font(.system(size: 19, weight: .semibold)) }
+                }
+                .background(Circle().fill(Color.white.opacity(classicLook ? 0.15 : 0)).frame(width: 30, height: 30))
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+                .playerHover()
+            }
+            .disabled(actBusy != nil)
+            .accessibilityLabel("더 보기")
+        }
+        .foregroundStyle(.primary)
+        .overlay(alignment: .bottomTrailing) {
+            if !actNote.isEmpty {
+                Text(actNote).font(.footnote).foregroundStyle(.secondary).fixedSize().offset(y: 18).transition(.opacity)
+            }
+        }
+        .sheet(item: Binding(get: { shareURL.map { ShareItem(url: $0) } }, set: { if $0 == nil { shareURL = nil } })) { s in
+            ShareSheet(items: [s.url])
+        }
+    }
+
+    private func act(_ what: String) {
+        actBusy = what
+        Task {
+            let r = await music.act(what)
+            await MainActor.run {
+                actBusy = nil
+                if what == "link", let s = r?.link, let u = URL(string: s) { shareURL = u; return }
+                let note = r?.ok == true ? (r?.note ?? "") : (r?.note ?? "노트북에 닿지 않아요")
+                withAnimation { actNote = note }
+                if !note.isEmpty { DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { withAnimation { if actNote == note { actNote = "" } } } }
+            }
+        }
+    }
+
+    private var progress: some View {
+        TimelineView(.periodic(from: .now, by: 0.5)) { ctx in
+            let dur = music.now?.dur ?? 0
+            let pos = scrub ?? music.position(at: ctx.date)
+            VStack(spacing: classicLook ? 1.5 : 3) {
+                GeometryReader { g in
+                    let w = max(g.size.width, 1)
+                    Group {
+                        if classicLook {
+                            ThinSlider(fraction: dur > 0 ? pos / dur : 0, knob: scrub == nil ? 6 : 14)
+                        } else {
+                            ZStack(alignment: .leading) {
+                                Color.white.opacity(0.2)
+                                Rectangle().fill(Color.white.opacity(scrub == nil ? 0.6 : 1))
+                                    .frame(width: dur > 0 ? w * CGFloat(pos / dur) : 0)
+                            }
+                            .clipShape(Capsule())
+                            .frame(height: scrub == nil ? 7 : 10)
+                        }
+                    }
+                    .frame(maxHeight: .infinity)
+                    .contentShape(Rectangle())
+                    .gesture(DragGesture(minimumDistance: 0)
+                        .onChanged { v in PullToClose.onBar = true; if dur > 0 { scrub = Double(min(max(v.location.x / w, 0), 1)) * dur } }
+                        .onEnded { _ in
+                            if let s = scrub { music.seek(s) }
+                            scrub = nil
+                        })
+                }
+                .frame(height: 24)
+                HStack {
+                    Text(Self.time(pos))
+                    Spacer()
+                    Text("−" + Self.time(max(dur - pos, 0)))
+                }
+                .font(.system(size: UIFont.player(UIDevice.current.userInterfaceIdiom == .phone ? 10.5 : 12, .semibold, .caption1).pointSize,
+                              weight: .semibold, design: .rounded).monospacedDigit())
+                .foregroundStyle(Color.white.opacity(classicLook ? 0.35 : 0.25))
+                .blendMode(classicLook ? .normal : .plusLighter)
+            }
+            .animation(.easeOut(duration: 0.15), value: scrub == nil)
+            .accessibilityElement()
+            .accessibilityLabel("재생 위치")
+            .accessibilityValue("\(Self.time(pos)), 전체 \(Self.time(dur))")
+            .accessibilityAdjustableAction { d in
+                guard dur > 0 else { return }
+                music.seek(min(max(pos + (d == .increment ? 10 : -10), 0), dur))
+            }
+        }
+    }
+
+    static func time(_ s: Double) -> String {
+        let t = Int(s.rounded(.down))
+        return String(format: "%d:%02d", t / 60, t % 60)
+    }
+
+    private var controls: some View {
+        HStack(spacing: narrowPhone ? 32 : 41.3) {
+            skipButton(prev: true, size: narrowPhone ? 24 : 30)
+            playButton(narrowPhone ? 38 : 44)
+            skipButton(prev: false, size: narrowPhone ? 24 : 30)
+        }
+        .frame(maxWidth: .infinity)
+        .foregroundStyle(.primary)
+    }
+
+    private var speakerFont: Font {
+        narrowPhone ? .footnote : UIDevice.current.userInterfaceIdiom == .pad ? .subheadline : .body
+    }
+
+    @ViewBuilder private var volume: some View {
+        if speaker.on {
+            HStack(spacing: UIDevice.current.userInterfaceIdiom == .pad ? 10.5 : classicLook ? 16 : 11) {
+                Image(systemName: "speaker.fill").font(speakerFont).foregroundStyle(.secondary).accessibilityHidden(true)
+                VolumeBar().frame(height: 24)
+                Image(systemName: "speaker.wave.3.fill").font(speakerFont).foregroundStyle(.secondary).accessibilityHidden(true)
+            }
+        } else {
+            Text("소리는 노트북에서 나요 · 「스피커로 쓰기」를 켜면 이 기기로 들어요")
+                .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
+        }
+    }
+}
+
+
+final class SystemVolume: ObservableObject {
+    static let shared = SystemVolume()
+    @Published var level = Double(AVAudioSession.sharedInstance().outputVolume)
+    weak var host: MPVolumeView?
+    weak var slider: UISlider?
+    private var obs: NSKeyValueObservation?
+
+    private static func findSlider(_ v: UIView?) -> UISlider? {
+        guard let v else { return nil }
+        if let s = v as? UISlider { return s }
+        for sub in v.subviews { if let s = findSlider(sub) { return s } }
+        return nil
+    }
+
+    private init() {
+        obs = AVAudioSession.sharedInstance().observe(\.outputVolume, options: [.new]) { [weak self] s, _ in
+            DispatchQueue.main.async { self?.level = Double(s.outputVolume) }
+        }
+    }
+
+    private var owned: MPVolumeView?
+    private var releaseWork: DispatchWorkItem?
+
+    private func release() {
+        releaseWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.owned?.removeFromSuperview()
+            self?.slider = nil
+        }
+        releaseWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: work)
+    }
+
+    private func apply(_ v: Double) {
+        if slider == nil { host?.layoutIfNeeded(); slider = Self.findSlider(host) }
+        slider?.setValue(Float(v), animated: false)
+        slider?.sendActions(for: .valueChanged)
+    }
+
+    private func attach() {
+        if let h = host, h.window != nil { return }
+        let win = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .flatMap { $0.windows }.first { $0.isKeyWindow }
+            ?? UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap { $0.windows }.first
+        guard let win else { return }
+        let v = owned ?? MPVolumeView(frame: CGRect(x: -2000, y: -2000, width: 100, height: 30))
+        v.alpha = 0.01
+        v.isUserInteractionEnabled = false
+        v.isAccessibilityElement = false
+        if v.superview !== win { v.removeFromSuperview(); win.addSubview(v) }
+        owned = v
+        host = v
+        slider = nil
+    }
+
+    func prepare() {
+        DispatchQueue.main.async { self.attach(); self.host?.layoutIfNeeded(); self.slider = Self.findSlider(self.host); self.release() }
+    }
+
+    func set(_ v: Double) {
+        let c = min(max(v, 0), 1)
+        level = c
+        let fresh = host?.window == nil
+        attach()
+        release()
+        if fresh { DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in self.map { $0.apply($0.level) } } }
+        else { apply(c) }
+    }
+
+    func report() {
+        let want = level
+        let found = slider != nil
+        let inWindow = host?.window != nil
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+            let real = Double(AVAudioSession.sharedInstance().outputVolume)
+            event(String(format: "소리 크기 막대: 넣은 값 %.2f → 시스템 %.2f (막대 %@, 창에 %@)",
+                         want, real, found ? "찾음" : "못 찾음", inWindow ? "붙음" : "안 붙음"))
+        }
+    }
+}
+
+private let classicLook = ProcessInfo.processInfo.operatingSystemVersion.majorVersion < 16
+
+struct ThinSlider: View {
+    let fraction: Double
+    let knob: CGFloat
+
+    var body: some View {
+        GeometryReader { g in
+            let x = knob / 2 + max(g.size.width - knob, 0) * CGFloat(min(max(fraction, 0), 1))
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.white.opacity(0.25)).frame(height: 3)
+                Capsule().fill(Color.white.opacity(0.8)).frame(width: x, height: 3)
+                Circle().fill(Color.white).frame(width: knob, height: knob).offset(x: x - knob / 2)
+            }
+            .frame(height: g.size.height)
+        }
+    }
+}
+
+struct VolumeBar: View {
+    @ObservedObject private var vol = SystemVolume.shared
+    @State private var dragging = false
+
+    var body: some View {
+        GeometryReader { g in
+            let w = max(g.size.width, 1)
+            Group {
+                if classicLook {
+                    ThinSlider(fraction: Double(vol.level), knob: 20)
+                } else {
+                    ZStack(alignment: .leading) {
+                        Color.white.opacity(0.2)
+                        Rectangle().fill(Color.white.opacity(dragging ? 1 : 0.6)).frame(width: w * CGFloat(vol.level))
+                    }
+                    .clipShape(Capsule())
+                    .frame(height: dragging ? 10 : 7)
+                }
+            }
+            .frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0)
+                .onChanged { v in PullToClose.onBar = true; dragging = true; vol.set(Double(v.location.x / w)) }
+                .onEnded { _ in dragging = false; vol.report() })
+        }
+        .onAppear { vol.prepare() }
+        .animation(.easeOut(duration: 0.15), value: dragging)
+        .accessibilityElement()
+        .accessibilityLabel("이 기기 소리 크기")
+        .accessibilityValue("\(Int((vol.level * 100).rounded()))%")
+        .accessibilityAdjustableAction { d in vol.set(vol.level + (d == .increment ? 0.0625 : -0.0625)) }
+    }
+}
+
+
+extension View {
+    func playerHover() -> some View {
+        contentShape(.hoverEffect, Circle()).hoverEffect(.highlight)
+    }
+}
+
+struct PlayerPress: ButtonStyle {
+    var circle: CGFloat = 64
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.88 : 1)
+            .background(Circle().fill(Color.white.opacity(configuration.isPressed ? 0.14 : 0)).frame(width: circle, height: circle))
+            .contentShape(Rectangle())
+            .playerHover()
+            .animation(configuration.isPressed ? .easeOut(duration: 0.08) : .easeOut(duration: 0.3), value: configuration.isPressed)
+    }
+}
+
+struct MarqueeText: View {
+    let text: String
+    let font: Font
+    var secondary = false
+    var bleed: CGFloat = 0
+    @State private var textW: CGFloat = 0
+    @State private var boxW: CGFloat = 0
+    @State private var shift: CGFloat = 0
+    private let gap: CGFloat = 36
+    private let fade: CGFloat = 18
+    private var moving: Bool { boxW > 0 && textW > boxW + 1 }
+
+    var body: some View {
+        Text(" ").font(font).lineLimit(1)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .hidden()
+            .background(GeometryReader { g in
+                Color.clear
+                    .onAppear { boxW = g.size.width }
+                    .onChange(of: g.size.width) { boxW = $0 }
+            })
+            .overlay(alignment: .leading) {
+                HStack(spacing: gap) {
+                    label.background(GeometryReader { g in
+                        Color.clear
+                            .onAppear { textW = g.size.width }
+                            .onChange(of: g.size.width) { textW = $0 }
+                    })
+                    if moving { label }
+                }
+                .fixedSize()
+                .offset(x: shift)
+                .padding(.leading, bleed)
+                .frame(width: boxW + bleed, alignment: .leading)
+                .clipped()
+                .mask(edgeMask)
+                .offset(x: -bleed)
+            }
+            .task(id: "\(text)|\(Int(textW))|\(Int(boxW))") { await run() }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(text)
+            .blendMode(secondary ? .plusLighter : .normal)
+    }
+
+    @ViewBuilder private var label: some View {
+        if secondary { Text(text).font(font).lineLimit(1).foregroundStyle(Color.white.opacity(0.45)) }
+        else { Text(text).font(font).lineLimit(1) }
+    }
+
+    private var edgeMask: some View {
+        let total = max(boxW + bleed, 1)
+        let a = moving ? bleed / total : 0
+        let b = moving ? max(a, 1 - fade / total) : 1
+        return LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: a),
+                                      .init(color: .black, location: b), .init(color: moving ? .clear : .black, location: 1)],
+                              startPoint: .leading, endPoint: .trailing)
+    }
+
+    @MainActor private func run() async {
+        var still = Transaction()
+        still.disablesAnimations = true
+        withTransaction(still) { shift = 0 }
+        guard moving else { return }
+        let dist = textW + gap
+        let secs = Double(dist / 30)
+        while !Task.isCancelled {
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            if Task.isCancelled { return }
+            withAnimation(.linear(duration: secs)) { shift = -dist }
+            try? await Task.sleep(nanoseconds: UInt64(secs * 1_000_000_000))
+            if Task.isCancelled { return }
+            withTransaction(still) { shift = 0 }
+        }
+    }
+}
+
+
+struct MusicRow: View {
+    let item: LaptopMusic.Item
+    var numbered = false
+
+    private var symbol: String {
+        switch item.k {
+        case "song": return "music.note"
+        case "album": return "square.stack"
+        case "playlist": return "music.note.list"
+        case "artist": return "person.crop.circle"
+        default: return "ellipsis.circle"
+        }
+    }
+
+    private var icon: some View {
+        Image(systemName: symbol).font(.title3).foregroundStyle(.tint).frame(minWidth: 28)
+    }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Group {
+                if numbered {
+                    Text(item.n.map(String.init) ?? "").font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+                        .frame(width: 40)
+                } else if let a = item.a, let url = URL(string: a) {
+                    let cover = CoverImage(url: url)
+                        .background(Color(.tertiarySystemFill))
+                        .frame(width: 40, height: 40)
+                    if item.k == "artist" { cover.clipShape(Circle()) }
+                    else { cover.clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous)) }
+                } else {
+                    icon.frame(width: 40)
+                }
+            }
+            .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.t).font(.subheadline).lineLimit(1)
+                if !item.s.isEmpty {
+                    Text(item.s).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+            Spacer(minLength: 8)
+            if let d = item.d, !d.isEmpty {
+                Text(d).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+struct MusicItems: View {
+    let ctx: String
+    let items: [LaptopMusic.Item]
+    var numbered = false
+    @ObservedObject var music = LaptopMusic.shared
+
+    var body: some View {
+        ForEach(items) { item in
+            if item.k == "song" {
+                HStack(spacing: 12) {
+                    Button { music.play(ctx: ctx, item: item, next: false) } label: {
+                        MusicRow(item: item, numbered: numbered && item.n != nil).contentShape(Rectangle())
+                    }
+                        .buttonStyle(.plain)
+                        .accessibilityHint("노트북에서 틀어요")
+                    Button { music.play(ctx: ctx, item: item, next: true) } label: {
+                        Image(systemName: "text.insert").font(.title3).frame(minWidth: 28, minHeight: 28)
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("\(item.t) 바로 다음에 틀기")
+                }
+                    .swipeActions(edge: .trailing) {
+                        Button { music.play(ctx: ctx, item: item, next: true) } label: { Label("다음에", systemImage: "text.insert") }
+                            .tint(.accentColor)
+                    }
+                    .contextMenu {
+                        Button { music.play(ctx: ctx, item: item, next: false) } label: { Label("지금 틀기", systemImage: "play.fill") }
+                        Button { music.play(ctx: ctx, item: item, next: true) } label: { Label("바로 다음에 틀기", systemImage: "text.insert") }
+                    }
+            } else {
+                NavigationLink(destination: MusicPageView(source: .open(ctx, item), title: item.t)) { MusicRow(item: item) }
+            }
+        }
+    }
+}
+
+struct MusicGroup: Identifiable {
+    enum Style { case rows, cards, circles }
+    let id: Int
+    let title: String
+    let items: [LaptopMusic.Item]
+
+    var style: Style {
+        if items.allSatisfy({ $0.k == "album" || $0.k == "playlist" }) { return .cards }
+        if items.allSatisfy({ $0.k == "artist" }) { return .circles }
+        return .rows
+    }
+
+    static func split(_ items: [LaptopMusic.Item], fallback: String) -> [MusicGroup] {
+        var out: [MusicGroup] = []
+        var cur: [LaptopMusic.Item] = []
+        var name: String?
+        func flush() {
+            if !cur.isEmpty { out.append(MusicGroup(id: out.count, title: name.flatMap { $0.isEmpty ? nil : $0 } ?? fallback, items: cur)) }
+            cur = []
+        }
+        for x in items {
+            if x.g != name { flush(); name = x.g }
+            cur.append(x)
+        }
+        flush()
+        return out
+    }
+}
+
+struct MusicShelf: View {
+    let ctx: String
+    let items: [LaptopMusic.Item]
+    let round: Bool
+
+    private var side: CGFloat { round ? 96 : 136 }
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            LazyHStack(alignment: .top, spacing: 14) {
+                ForEach(items) { item in
+                    NavigationLink(destination: MusicPageView(source: .open(ctx, item), title: item.t)) {
+                        VStack(alignment: round ? .center : .leading, spacing: 4) {
+                            cover(item)
+                                .padding(.bottom, 2)
+                            Text(item.t).font(.footnote).lineLimit(1)
+                                .multilineTextAlignment(round ? .center : .leading)
+                            if !round, !item.s.isEmpty {
+                                Text(item.s).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                        }
+                        .frame(width: side)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityElement(children: .combine)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+        }
+        .listRowInsets(EdgeInsets())
+    }
+
+    @ViewBuilder private func cover(_ item: LaptopMusic.Item) -> some View {
+        let art = ZStack {
+            Color(.tertiarySystemFill)
+            if let a = item.a, let url = URL(string: a) {
+                CoverImage(url: url)
+            } else {
+                Image(systemName: round ? "person.fill" : item.k == "playlist" ? "music.note.list" : "square.stack")
+                    .font(.title).foregroundStyle(.secondary)
+            }
+        }
+        .frame(width: side, height: side)
+        .accessibilityHidden(true)
+        if round { art.clipShape(Circle()) }
+        else { art.clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous)) }
+    }
+}
+
+private struct MusicToast: ViewModifier {
+    @ObservedObject var music = LaptopMusic.shared
+    @State private var showPlayer = false
+
+    private var state: String { music.now?.state ?? "none" }
+    private var hasTrack: Bool { state == "playing" || state == "paused" }
+
+    func body(content: Content) -> some View {
+        content.safeAreaInset(edge: .bottom) {
+            VStack(spacing: 8) {
+                if !music.note.isEmpty {
+                    Text(music.note).font(.subheadline)
+                        .padding(.horizontal, 16).padding(.vertical, 10)
+                        .background(.regularMaterial, in: Capsule())
+                        .accessibilityAddTraits(.updatesFrequently)
+                }
+                if hasTrack { miniBar }
+            }
+            .padding(.bottom, 8)
+        }
+        .musicPlayer($showPlayer)
+        .onAppear { music.watch(true) }
+        .onDisappear { music.watch(false) }
+    }
+
+    private var miniBar: some View {
+        HStack(spacing: 12) {
+            HStack(spacing: 12) {
+                ZStack {
+                    Color.secondary.opacity(0.15)
+                    if let art = music.art {
+                        Image(uiImage: art).resizable().scaledToFill()
+                    } else {
+                        Image(systemName: "music.note").foregroundStyle(.secondary)
+                    }
+                }
+                .frame(width: 40, height: 40)
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(music.now?.title ?? "").font(.subheadline.weight(.semibold)).lineLimit(1)
+                    Text(music.now?.artistName ?? "").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Spacer(minLength: 8)
+            }
+            .contentShape(Rectangle())
+            .onTapGesture { showPlayer = true }
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityHint("크게 열어요")
+            Button { music.key("toggle") } label: {
+                Image(systemName: state == "playing" ? "pause.fill" : "play.fill").font(.title3).frame(width: 36, height: 36)
+            }
+            .accessibilityLabel(state == "playing" ? "일시정지" : "재생")
+            Button { music.key("next") } label: {
+                Image(systemName: "forward.fill").font(.title3).frame(width: 36, height: 36)
+            }
+            .accessibilityLabel("다음 곡")
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.primary)
+        .padding(.horizontal, 10).padding(.vertical, 8)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .shadow(color: .black.opacity(0.12), radius: 10, y: 4)
+        .padding(.horizontal, 12)
+        .frame(maxWidth: 640)
+    }
+}
+
+struct MusicBrowser: View {
+    @ObservedObject private var music = LaptopMusic.shared
+    @State private var query = ""
+    @State private var lib = false
+    @State private var result: LaptopMusic.Page?
+    @State private var loading = false
+    @State private var problem = ""
+
+    private var groups: [String] {
+        var seen: [String] = []
+        for n in music.nav where !seen.contains(n.g) { seen.append(n.g) }
+        return seen
+    }
+
+    var body: some View {
+        List {
+            Section {
+                HStack(spacing: 12) {
+                    Image(systemName: "magnifyingglass").font(.title3).foregroundStyle(.tint).frame(minWidth: 28).accessibilityHidden(true)
+                    TextField("노래·앨범·아티스트", text: $query)
+                        .font(.subheadline)
+                        .submitLabel(.search)
+                        .disableAutocorrection(true)
+                        .textInputAutocapitalization(.never)
+                        .onSubmit { search() }
+                    if !query.isEmpty {
+                        Button { query = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary) }
+                            .buttonStyle(.borderless)
+                            .accessibilityLabel("지우기")
+                        Button("찾기") { search() }
+                            .buttonStyle(.bordered).controlSize(.small)
+                    }
+                }
+                Picker("찾을 곳", selection: $lib) {
+                    Text("Apple Music").tag(false)
+                    Text("내 보관함").tag(true)
+                }
+                .pickerStyle(.segmented)
+            }
+            if loading {
+                Section {
+                    HStack(spacing: 12) {
+                        ProgressView().frame(minWidth: 28)
+                        Text(lib && result == nil && query.isEmpty ? "노트북 보관함 목록 읽는 중" : "노트북 Apple Music에서 찾는 중").font(.subheadline)
+                    }
+                }
+            }
+            if !problem.isEmpty {
+                Section {
+                    HStack(spacing: 12) {
+                        Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.orange).frame(minWidth: 28).accessibilityHidden(true)
+                        Text(problem).font(.subheadline)
+                    }
+                }
+            }
+            if let r = result {
+                if (r.items ?? []).isEmpty {
+                    Section(header: Text(r.title ?? "검색 결과")) {
+                        Text("찾은 게 없어요").font(.subheadline).foregroundStyle(.secondary)
+                    }
+                }
+                ForEach(MusicGroup.split(r.items ?? [], fallback: r.title ?? "검색 결과")) { grp in
+                    Section(header: Text(grp.title)) {
+                        switch grp.style {
+                        case .cards: MusicShelf(ctx: r.ctx ?? "", items: grp.items, round: false)
+                        case .circles: MusicShelf(ctx: r.ctx ?? "", items: grp.items, round: true)
+                        case .rows: MusicItems(ctx: r.ctx ?? "", items: grp.items)
+                        }
+                    }
+                }
+            } else if lib {
+                ForEach(groups, id: \.self) { g in
+                    Section(header: Text(g)) {
+                        ForEach(music.nav.filter { $0.g == g }, id: \.self) { n in
+                            NavigationLink(destination: MusicPageView(source: .nav(n.g, n.t), title: n.t)) {
+                                HStack(spacing: 12) {
+                                    if let a = n.a, let url = URL(string: a) {
+                                        CoverImage(url: url).frame(width: 28, height: 28)
+                                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                                            .accessibilityHidden(true)
+                                    } else {
+                                        Image(systemName: Self.navSymbol(n)).font(.title3).foregroundStyle(.tint).frame(minWidth: 28)
+                                            .accessibilityHidden(true)
+                                    }
+                                    Text(n.t).font(.subheadline)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .navigationTitle("곡 고르기")
+        .navigationBarTitleDisplayMode(.inline)
+        .onChange(of: query) { q in
+            if q.isEmpty { result = nil; problem = ""; if lib { Task { @MainActor in await loadNav() } } }
+        }
+        .onChange(of: lib) { on in
+            if !query.isEmpty { search() } else if on { Task { @MainActor in await loadNav() } }
+        }
+        .refreshable { if lib && result == nil { await loadNav(fresh: true) } }
+        .modifier(MusicToast())
+    }
+
+    static func navSymbol(_ n: LaptopMusic.NavItem) -> String {
+        switch n.t {
+        case "최근 추가된 항목": return "clock"
+        case "아티스트": return "music.mic"
+        case "앨범": return "square.stack"
+        case "노래": return "music.note"
+        case "뮤직비디오": return "tv"
+        case "작곡가": return "music.quarternote.3"
+        case "장르": return "guitars"
+        case "모든 플레이리스트": return "music.note.list"
+        case "즐겨찾는 노래": return "star"
+        default: return n.g == "플레이리스트" ? "music.note.list" : "music.note"
+        }
+    }
+
+    @MainActor private func loadNav(fresh: Bool = false) async {
+        guard fresh || music.nav.isEmpty, !loading else { return }
+        problem = ""
+        loading = true
+        defer { loading = false }
+        do {
+            let r = try await music.call(fresh ? "LIB fresh" : "LIB", LaptopMusic.Nav.self)
+            if r.ok { music.nav = r.items ?? [] } else { problem = r.note ?? "보관함을 못 읽었어요" }
+        } catch {
+            problem = "노트북에 닿지 않아요. 같은 Wi-Fi인지 봐 주세요"
+        }
+    }
+
+    private func search() {
+        let q = query.trimmingCharacters(in: .whitespaces)
+        guard !q.isEmpty else { return }
+        problem = ""
+        loading = true
+        Task {
+            do {
+                let r = try await music.call("SEARCH \(LaptopMusic.b64(q)) \(lib ? "lib" : "cat")", LaptopMusic.Page.self)
+                await MainActor.run {
+                    loading = false
+                    if r.ok { result = r } else { problem = r.note ?? "못 찾았어요" }
+                }
+            } catch {
+                await MainActor.run { loading = false; problem = "노트북에 닿지 않아요. 같은 Wi-Fi인지 봐 주세요" }
+            }
+        }
+    }
+}
+
+struct MusicPageView: View {
+    enum Source {
+        case nav(String, String)
+        case open(String, LaptopMusic.Item)
+    }
+    let source: Source
+    let title: String
+    @ObservedObject private var music = LaptopMusic.shared
+    @State private var page: LaptopMusic.Page?
+    @State private var items: [LaptopMusic.Item] = []
+    @State private var loading = false
+    @State private var end = false
+    @State private var problem = ""
+    @State private var cover: URL?
+    @State private var rowArt: [Int: String] = [:]
+
+    var body: some View {
+        List {
+            if let p = page, let h = p.head {
+                header(p, h)
+            } else if let p = page, p.all == true {
+                Section {
+                    HStack(spacing: 12) {
+                        Button { music.playAll(ctx: p.ctx ?? "", shuffle: false) } label: {
+                            Label("재생", systemImage: "play.fill").frame(maxWidth: .infinity)
+                        }
+                        Button { music.playAll(ctx: p.ctx ?? "", shuffle: true) } label: {
+                            Label("임의 재생", systemImage: "shuffle").frame(maxWidth: .infinity)
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .font(.subheadline.weight(.semibold))
+                }
+            }
+            if !problem.isEmpty {
+                Section {
+                    HStack(spacing: 12) {
+                        Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.orange).frame(minWidth: 28).accessibilityHidden(true)
+                        Text(problem).font(.subheadline)
+                    }
+                }
+            }
+            Section {
+                if loading && items.isEmpty {
+                    HStack(spacing: 12) {
+                        ProgressView().frame(minWidth: 28)
+                        Text("노트북 Apple Music에서 여는 중").font(.subheadline)
+                    }
+                }
+                MusicItems(ctx: page?.ctx ?? "", items: items, numbered: page?.head?.k == "album")
+                if page != nil && !end {
+                    Button { Task { await more() } } label: {
+                        HStack(spacing: 12) {
+                            if loading { ProgressView().frame(minWidth: 28) }
+                            Text("더 불러오기").font(.subheadline)
+                        }
+                    }
+                    .disabled(loading)
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .navigationTitle(page?.head == nil ? title : "")
+        .navigationBarTitleDisplayMode(.inline)
+        .modifier(MusicToast())
+        .task { await load() }
+    }
+
+    private func load() async {
+        guard page == nil else { return }
+        loading = true
+        defer { loading = false }
+        let cmd: String
+        switch source {
+        case .nav(let g, let t): cmd = "NAV \(LaptopMusic.b64("\(g)\u{1f}\(t)"))"
+        case .open(let ctx, let item): cmd = "OPEN \(ctx) \(item.i) \(item.hint)"
+        }
+        do {
+            let r = try await music.call(cmd, LaptopMusic.Page.self)
+            if r.ok { page = r; items = r.items ?? [] } else { problem = r.note ?? "못 열었어요" }
+        } catch {
+            problem = "노트북에 닿지 않아요. 같은 Wi-Fi인지 봐 주세요"
+        }
+        if page?.head != nil { Task { await loadArt() } }
+    }
+
+    private func loadArt() async {
+        guard let ctx = page?.ctx,
+              let r = try? await music.call("PAGEART \(ctx)", LaptopMusic.PageArt.self), r.ok else { return }
+        if let c = r.cover { cover = URL(string: c) }
+        for row in r.items ?? [] { rowArt[row.i] = row.a }
+        items = items.map { var x = $0; if x.a == nil { x.a = rowArt[x.i] }; return x }
+    }
+
+    private func more() async {
+        guard let ctx = page?.ctx else { return }
+        loading = true
+        defer { loading = false }
+        do {
+            let r = try await music.call("MORE \(ctx)", LaptopMusic.Page.self)
+            if r.ok {
+                items += r.items ?? []
+                end = r.end ?? true
+                if page?.head?.k == "playlist" { Task { await loadArt() } }
+            } else { problem = r.note ?? "더 못 불러왔어요" }
+        } catch {
+            problem = "노트북에 닿지 않아요"
+        }
+    }
+
+    @ViewBuilder private func header(_ p: LaptopMusic.Page, _ h: LaptopMusic.Head) -> some View {
+        Section {
+            VStack(spacing: 6) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color(.tertiarySystemFill))
+                    if let cover {
+                        CoverImage(url: cover)
+                    } else {
+                        Image(systemName: h.k == "album" ? "square.stack" : "music.note.list")
+                            .font(.system(size: 56)).foregroundStyle(.secondary)
+                    }
+                }
+                .frame(width: 230, height: 230)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .shadow(color: .black.opacity(0.18), radius: 14, y: 8)
+                .padding(.bottom, 10)
+                .accessibilityHidden(true)
+                Text(h.t).font(.title3.weight(.bold)).multilineTextAlignment(.center)
+                if !h.s.isEmpty {
+                    Text(h.s).font(.title3).foregroundStyle(.tint).multilineTextAlignment(.center)
+                }
+                if !h.m.isEmpty {
+                    Text(h.m).font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                        .lineLimit(h.k == "album" ? 1 : 3)
+                }
+                if p.all == true {
+                    HStack(spacing: 12) {
+                        Button { music.playAll(ctx: p.ctx ?? "", shuffle: false) } label: {
+                            Label("재생", systemImage: "play.fill").frame(maxWidth: .infinity)
+                        }
+                        Button { music.playAll(ctx: p.ctx ?? "", shuffle: true) } label: {
+                            Label("임의 재생", systemImage: "shuffle").frame(maxWidth: .infinity)
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
+                    .font(.subheadline.weight(.semibold))
+                    .padding(.top, 12)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 8)
+            .listRowBackground(Color.clear)
+            .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
+        }
+    }
+}
+
+
+struct SyncedLyrics: View {
+    @ObservedObject var music = LaptopMusic.shared
+    let lines: [String]
+    let times: [Double]
+    let words: [[[Double]]]
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var tapped: Int?
+    @State private var scrolling = false
+    @State private var scrollToken = 0
+    private static let bleed: CGFloat = 16
+
+    private func follow(_ proxy: ScrollViewProxy, _ c: Int, _ box: CGSize) {
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.3)) { proxy.scrollTo(c, anchor: anchor(c, box)) }
+    }
+    var topGap: CGFloat = 70
+    private func anchor(_ c: Int, _ box: CGSize) -> UnitPoint {
+        let h = lines.indices.contains(c) ? height(c, box.width) : 0
+        return UnitPoint(x: 0, y: min(1, topGap / max(1, box.height - h)))
+    }
+    private func height(_ i: Int, _ width: CGFloat) -> CGFloat {
+        let rows = lines[i].isEmpty ? 1 : LyricLayout.make(lines[i], font: uiFont, width: width).rows.count
+        return CGFloat(max(rows, 1)) * uiFont.lineHeight
+    }
+    private var spacing: CGFloat { big ? 40 : 25 }
+    private static let lead = 0.4
+    @State private var wave: [Int: CGFloat] = [:]
+    @State private var lastCur = -1
+
+    private func stagger(_ proxy: ScrollViewProxy, to c: Int, box: CGSize) {
+        let w = box.width
+        let d = height(c - 1, w) + spacing
+        let first = max(0, c - 4), last = min(lines.count - 1, c + 10)
+        guard first <= last else { follow(proxy, c, box); return }
+        var tr = Transaction()
+        tr.disablesAnimations = true
+        withTransaction(tr) {
+            proxy.scrollTo(c, anchor: anchor(c, box))
+            for i in first...last { wave[i] = d }
+        }
+        DispatchQueue.main.async {
+            for i in first...last {
+                withAnimation(.spring(response: 0.5, dampingFraction: 0.86).delay(Double(i - first) * 0.03)) { wave[i] = 0 }
+            }
+        }
+    }
+    var big = false
+    var tapAllowed: () -> Bool = { true }
+
+    @Environment(\.sizeCategory) private var sizeCategory
+    private var uiFont: UIFont {
+        big ? UIFont.player(34 * 1.36, .bold, .largeTitle)
+            : UIFont.player(22 * 1.45, .bold, .title2)
+    }
+    private var font: Font { Font(uiFont) }
+
+    var body: some View {
+        GeometryReader { g in
+        ScrollViewReader { proxy in
+            ScrollView(showsIndicators: true) {
+                TimelineView(.animation(minimumInterval: 1.0 / 30, paused: music.now?.state != "playing")) { tl in
+                    let t = music.position(at: tl.date) - (music.now?.lag ?? 0)
+                    let sung = times.lastIndex(where: { $0 <= t + Self.lead }) ?? -1
+                    let cur = tapped.map { k in sung < k && t >= times[k] - 2 ? k : sung } ?? sung
+                    VStack(alignment: .leading, spacing: spacing) {
+                        ForEach(lines.indices, id: \.self) { i in
+                            row(i, cur: cur, t: t, box: g.size, proxy: proxy)
+                                .offset(y: wave[i] ?? 0)
+                                .blur(radius: !reduceMotion && !scrolling && cur >= 0 ? CGFloat(min(abs(i - cur), 3)) * (big ? 1.1 : 0.9) : 0)
+                                .id(i)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, topGap)
+                    .padding(.bottom, max(24, g.size.height - topGap))
+                    .padding(.horizontal, Self.bleed)
+                    .onAppear { if cur >= 0 { proxy.scrollTo(cur, anchor: anchor(cur, g.size)) } }
+                    .onChange(of: cur) { c in
+                        defer { lastCur = c }
+                        guard c >= 0, !scrolling else { return }
+                        if c == lastCur + 1 && c > 0 && !reduceMotion { stagger(proxy, to: c, box: g.size) } else { follow(proxy, c, g.size) }
+                    }
+                    .onChange(of: scrolling) { s in
+                        if !s, cur >= 0 { follow(proxy, cur, g.size) }
+                    }
+                }
+            }
+            .padding(.horizontal, -Self.bleed)
+            .simultaneousGesture(DragGesture(minimumDistance: 8).onChanged { _ in
+                if !scrolling { withAnimation(.easeOut(duration: 0.2)) { scrolling = true } }
+                scrollToken += 1
+            }.onEnded { _ in
+                scrollToken += 1
+                let k = scrollToken
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                    guard k == scrollToken else { return }
+                    withAnimation(.easeOut(duration: 0.3)) { scrolling = false }
+                }
+            })
+        }
+        }
+        .onAppear { music.lyricsOpen = true }
+        .onDisappear { music.lyricsOpen = false }
+    }
+
+    private func row(_ i: Int, cur: Int, t: Double, box: CGSize, proxy: ScrollViewProxy) -> some View {
+        let line = lines[i]
+        let width = box.width
+        return Button {
+            guard tapAllowed() else { return }
+            tapped = i
+            scrollToken += 1
+            scrolling = false
+            wave = [:]
+            lastCur = -10
+            music.seek(max(0, times[i]))
+            follow(proxy, i, box)
+            for s in [0.2, 0.6] {
+                DispatchQueue.main.asyncAfter(deadline: .now() + s) { if tapped == i && !scrolling { follow(proxy, i, box) } }
+            }
+        } label: {
+            Group {
+                if line.isEmpty {
+                    Text("• • •").font(font).foregroundStyle(Color.white.opacity(i == cur ? 0.85 : scrolling ? 0.55 : 0.3))
+                } else {
+                    let layout = LyricLayout.make(line, font: uiFont, width: width)
+                    let filled: Double = i != cur ? -1 : reduceMotion ? Double(layout.length) : filledUpTo(i, t)
+                    LyricRows(layout: layout, font: font, filled: filled, dim: scrolling ? 0.55 : 0.3)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(line.isEmpty ? "간주" : line)
+        .accessibilityHint("이 줄부터 틀어요")
+        .accessibilityAddTraits(i == cur ? .isSelected : [])
+    }
+
+    private func filledUpTo(_ i: Int, _ t: Double) -> Double {
+        let total = Double(lines[i].utf16.count)
+        if i < words.count, !words[i].isEmpty {
+            var done = 0.0
+            for w in words[i] where w.count >= 4 {
+                if t >= w[1] { done = w[3] }
+                else if t > w[0] { done = w[2] + (w[3] - w[2]) * (t - w[0]) / max(0.01, w[1] - w[0]); break }
+                else { break }
+            }
+            return min(max(done, 0), total)
+        }
+        return total
+    }
+}
+
+struct LyricLayout {
+    struct Row {
+        let start: Int
+        let text: String
+        let xs: [CGFloat]
+
+        func width(upTo c: Double) -> CGFloat {
+            let rel = c - Double(start)
+            let n = xs.count - 1
+            if rel <= 0 || n <= 0 { return 0 }
+            if rel >= Double(n) { return xs[n] + 2 }
+            let k = Int(rel)
+            return xs[k] + (xs[k + 1] - xs[k]) * CGFloat(rel - Double(k))
+        }
+    }
+    let rows: [Row]
+    let length: Int
+
+    private static var cache: [String: LyricLayout] = [:]
+
+    static func make(_ text: String, font: UIFont, width: CGFloat) -> LyricLayout {
+        let key = "\(Int(width))|\(font.pointSize)|\(text)"
+        if let c = cache[key] { return c }
+        let ns = text as NSString
+        let maxW = max(40, width - 4)
+        let attrs: [NSAttributedString.Key: Any] = [.font: font]
+        func measure(_ a: Int, _ b: Int) -> CGFloat {
+            let s = ns.substring(with: NSRange(location: a, length: b - a)).trimmingCharacters(in: .whitespaces)
+            if s.isEmpty { return 0 }
+            let line = CTLineCreateWithAttributedString(NSAttributedString(string: s, attributes: attrs))
+            return CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
+        }
+        var words: [(Int, Int)] = []
+        var i = 0
+        while i < ns.length {
+            var j = i
+            while j < ns.length, !isSpace(ns.character(at: j)) { j += 1 }
+            while j < ns.length, isSpace(ns.character(at: j)) { j += 1 }
+            words.append((i, j))
+            i = j
+        }
+        func greedy(_ target: CGFloat) -> [(Int, Int)] {
+            var rows: [(Int, Int)] = []
+            var start = -1, end = -1
+            for (a, b) in words {
+                if start >= 0, measure(start, b) <= target { end = b; continue }
+                if start >= 0 { rows.append((start, end)) }
+                if measure(a, b) <= target { start = a; end = b; continue }
+                var s = a, k = a
+                while k < b {
+                    let r = ns.rangeOfComposedCharacterSequence(at: k)
+                    if k > s, measure(s, r.location + r.length) > target { rows.append((s, k)); s = k }
+                    k = r.location + r.length
+                }
+                start = s; end = b
+            }
+            if start >= 0 { rows.append((start, end)) }
+            return rows
+        }
+        var spans = greedy(maxW)
+        if spans.count > 1 {
+            var lo = maxW * 0.4, hi = maxW
+            for _ in 0..<10 {
+                let mid = (lo + hi) / 2
+                if greedy(mid).count <= spans.count { hi = mid } else { lo = mid }
+            }
+            spans = greedy(hi)
+        }
+        let rows = spans.map { (a, b) -> Row in
+            var e = b
+            while e > a, isSpace(ns.character(at: e - 1)) { e -= 1 }
+            let s = ns.substring(with: NSRange(location: a, length: e - a))
+            let line = CTLineCreateWithAttributedString(NSAttributedString(string: s, attributes: attrs))
+            let xs = (0...(e - a)).map { CTLineGetOffsetForStringIndex(line, $0, nil) }
+            return Row(start: a, text: s, xs: xs)
+        }
+        let r = LyricLayout(rows: rows, length: ns.length)
+        if cache.count > 600 { cache.removeAll() }
+        cache[key] = r
+        return r
+    }
+
+    private static func isSpace(_ c: unichar) -> Bool { c == 32 || c == 9 || c == 0xA0 || c == 0x3000 }
+}
+
+private struct LyricRows: View {
+    let layout: LyricLayout
+    let font: Font
+    let filled: Double
+    var dim = 0.3
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(layout.rows.indices, id: \.self) { r in
+                let row = layout.rows[r]
+                Text(row.text).font(font).foregroundStyle(Color.white.opacity(dim))
+                    .lineLimit(1)
+                    .fixedSize()
+                    .overlay(alignment: .leading) {
+                        if filled >= 0 {
+                            Text(row.text).font(font).foregroundStyle(Color.white)
+                                .lineLimit(1)
+                                .fixedSize()
+                                .mask(alignment: .leading) { Rectangle().frame(width: row.width(upTo: filled)) }
+                        }
+                    }
+            }
+        }
+    }
+}
+
+struct CoverImage: View {
+    let url: URL
+    @State private var image: UIImage?
+    private static let cache = NSCache<NSURL, UIImage>()
+
+    var body: some View {
+        Color.clear
+            .overlay {
+                if let image { Image(uiImage: image).resizable().scaledToFill() }
+            }
+            .clipped()
+            .task(id: url) { await load() }
+    }
+
+    private func load() async {
+        if let c = Self.cache.object(forKey: url as NSURL) { image = c; return }
+        image = nil
+        for attempt in 1...3 {
+            if Task.isCancelled { return }
+            if let res = try? await URLSession.shared.data(from: url),
+               url.scheme == "data" || (res.1 as? HTTPURLResponse)?.statusCode == 200, let img = UIImage(data: res.0) {
+                Self.cache.setObject(img, forKey: url as NSURL)
+                image = img
+                return
+            }
+            try? await Task.sleep(nanoseconds: UInt64(attempt) * 600_000_000)
+        }
+    }
+}
+
+
+
+struct ShareItem: Identifiable {
+    let url: URL
+    var id: String { url.absoluteString }
+}
+
+struct ShareSheet: UIViewControllerRepresentable {
+    let items: [Any]
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+    func updateUIViewController(_ vc: UIActivityViewController, context: Context) {}
+}
+
+enum QueuePart: Hashable { case history, queue, auto }
+
+struct QueueFrameKey: PreferenceKey {
+    static var defaultValue: [QueuePart: CGRect] = [:]
+    static func reduce(value: inout [QueuePart: CGRect], nextValue: () -> [QueuePart: CGRect]) { value.merge(nextValue()) { $1 } }
+}
