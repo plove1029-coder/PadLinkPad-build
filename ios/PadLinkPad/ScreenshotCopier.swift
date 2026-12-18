@@ -6,6 +6,7 @@ final class ScreenshotCopier: NSObject, PHPhotoLibraryChangeObserver {
 
     private var shots: PHFetchResult<PHAsset>?
     private var started = false
+    var onCopied: ((Data) -> Void)?
 
     func start() {
         guard !started else { return }
@@ -49,6 +50,7 @@ final class ScreenshotCopier: NSObject, PHPhotoLibraryChangeObserver {
                 UIPasteboard.general.setItems([[uti ?? "public.png": data]], options: [.localOnly: true])
                 let wait = a.creationDate.map { String(format: "%.1f", Date().timeIntervalSince($0)) } ?? "?"
                 event("스크린샷을 클립보드에 넣음(찍은 뒤 \(wait)초, \(data.count / 1024)KB, \(uti ?? "?"))")
+                self.onCopied?(data)
             }
         }
     }

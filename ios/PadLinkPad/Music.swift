@@ -70,6 +70,8 @@ final class LaptopMusic: ObservableObject {
 
     @Published private(set) var now: Now?
     @Published private(set) var note = ""
+    @Published private(set) var loadingPlay = false
+    @Published var failure: String?
     @Published var nav: [NavItem] = []
     @Published private(set) var art: UIImage?
     private var artKey = ""
@@ -581,29 +583,30 @@ final class LaptopMusic: ObservableObject {
         }
     }
 
-    func play(ctx: String, item: Item, next: Bool) {
-        show(next ? "다음 곡으로 넣는 중…" : "트는 중…", keep: true)
-        Task {
-            do {
-                let r = try await call("PLAY \(ctx) \(item.i) \(next ? "next" : "now") \(item.hint)", Page.self)
-                await MainActor.run { self.show(r.note ?? (r.ok ? "틀었어요" : "못 틀었어요")) }
-            } catch {
-                await MainActor.run { self.show("노트북에 닿지 않아요") }
-            }
-            refresh()
-        }
+    enum PlayHow: String { case now, next, last }
+
+    func play(ctx: String, item: Item, how: PlayHow) {
+        request("PLAY \(ctx) \(item.i) \(how.rawValue) \(item.hint)", loading: how == .now, fail: "재생할 수 없음")
     }
 
     func playAll(ctx: String, shuffle: Bool) {
-        show("트는 중…", keep: true)
+        request("ALL \(ctx) \(shuffle ? "shuffle" : "play")", loading: true, fail: "재생할 수 없음")
+    }
+
+    private func request(_ cmd: String, loading: Bool, fail: String) {
+        if loading { loadingPlay = true }
         Task {
+            var why: String?
             do {
-                let r = try await call("ALL \(ctx) \(shuffle ? "shuffle" : "play")", Page.self)
-                await MainActor.run { self.show(r.note ?? (r.ok ? "틀었어요" : "못 틀었어요")) }
+                let r = try await call(cmd, Page.self)
+                if !r.ok { why = r.note ?? fail }
             } catch {
-                await MainActor.run { self.show("노트북에 닿지 않아요") }
+                why = "노트북에 닿지 않아요"
             }
+            await MainActor.run { self.failure = why }
             refresh()
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            await MainActor.run { self.loadingPlay = false }
         }
     }
 
@@ -703,7 +706,7 @@ struct NowPlayingRow: View {
             HStack(spacing: 12) {
                 ZStack {
                     Color.secondary.opacity(0.15)
-                    if let img = music.art {
+                    if let img = music.art, !music.loadingPlay {
                         Image(uiImage: img).resizable().scaledToFill()
                     } else {
                         Image(systemName: "music.note").foregroundStyle(.secondary)
@@ -712,9 +715,13 @@ struct NowPlayingRow: View {
                 .frame(width: art, height: art)
                 .clipShape(RoundedRectangle(cornerRadius: art * 0.16, style: .continuous))
                 .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(music.now?.title ?? "").font(.subheadline.weight(.semibold)).lineLimit(1)
-                    Text(music.now?.artistName ?? "").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                if music.loadingPlay {
+                    Text("로드 중…").font(.subheadline.weight(.semibold)).lineLimit(1)
+                } else {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(music.now?.title ?? "").font(.subheadline.weight(.semibold)).lineLimit(1)
+                        Text(music.now?.artistName ?? "").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
                 }
                 Spacer(minLength: 8)
             }
@@ -2045,39 +2052,55 @@ struct MusicRow: View {
         }
     }
 
-    private var icon: some View {
-        Image(systemName: symbol).font(.title3).foregroundStyle(.tint).frame(minWidth: 28)
-    }
+    static let art: CGFloat = 56
 
     var body: some View {
         HStack(spacing: 12) {
             Group {
                 if numbered {
-                    Text(item.n.map(String.init) ?? "").font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
-                        .frame(width: 40)
-                } else if let a = item.a, let url = URL(string: a) {
-                    let cover = CoverImage(url: url)
-                        .background(Color(.tertiarySystemFill))
-                        .frame(width: 40, height: 40)
-                    if item.k == "artist" { cover.clipShape(Circle()) }
-                    else { cover.clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous)) }
+                    Text(item.n.map(String.init) ?? "").font(.body.monospacedDigit()).foregroundStyle(.secondary)
+                        .frame(minWidth: 28)
                 } else {
-                    icon.frame(width: 40)
+                    let cover = ZStack {
+                        Color(.tertiarySystemFill)
+                        if let a = item.a, let url = URL(string: a) {
+                            CoverImage(url: url)
+                        } else {
+                            Image(systemName: symbol).font(.title3).foregroundStyle(.secondary)
+                        }
+                    }
+                    .frame(width: Self.art, height: Self.art)
+                    if item.k == "artist" { cover.clipShape(Circle()) }
+                    else { cover.clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous)) }
                 }
             }
             .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                Text(item.t).font(.subheadline).lineLimit(1)
+                HStack(spacing: 6) {
+                    Text(item.t).font(.body).lineLimit(1)
+                    if item.e == true { Self.explicitBadge }
+                }
                 if !item.s.isEmpty {
-                    Text(item.s).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    Text(item.s).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
                 }
             }
             Spacer(minLength: 8)
             if let d = item.d, !d.isEmpty {
-                Text(d).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                Text(d).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
             }
         }
+        .padding(.vertical, numbered ? 4 : 2)
         .accessibilityElement(children: .combine)
+    }
+
+    static var explicitBadge: some View {
+        Text("19")
+            .font(.system(size: 8, weight: .bold))
+            .foregroundStyle(Color(.systemBackground))
+            .frame(width: 14, height: 14)
+            .background(Circle().fill(Color.secondary))
+            .fixedSize()
+            .accessibilityLabel("청소년 이용불가")
     }
 }
 
@@ -2104,119 +2127,66 @@ struct MusicItems: View {
     let ctx: String
     let items: [LaptopMusic.Item]
     var numbered = false
+    var onPick: ((LaptopMusic.Item) -> Void)? = nil
     @ObservedObject var music = LaptopMusic.shared
+
+    private func act(_ item: LaptopMusic.Item, _ how: LaptopMusic.PlayHow) {
+        onPick?(item)
+        music.play(ctx: ctx, item: item, how: how)
+    }
 
     var body: some View {
         ForEach(items) { item in
             if item.k == "song" {
                 HStack(spacing: 12) {
-                    Button { music.play(ctx: ctx, item: item, next: false) } label: {
+                    Button { act(item,.now) } label: {
                         MusicRow(item: item, numbered: numbered && item.n != nil).contentShape(Rectangle())
                     }
                         .buttonStyle(.plain)
-                        .accessibilityHint("노트북에서 틀어요")
-                    Menu {
-                        Button { music.play(ctx: ctx, item: item, next: false) } label: { Label("지금 틀기", systemImage: "play.fill") }
-                        Button { music.play(ctx: ctx, item: item, next: true) } label: { Label("바로 다음에 틀기", systemImage: "text.insert") }
-                    } label: {
-                        Image(systemName: "ellipsis").font(.body.weight(.semibold)).foregroundStyle(.secondary)
-                            .frame(width: 32, height: 32).contentShape(Rectangle())
+                        .accessibilityHint("노트북에서 재생해요")
+                    Menu { queueButtons(item) } label: {
+                        Image(systemName: "ellipsis").font(.body.weight(.semibold)).foregroundStyle(.primary)
+                            .frame(width: 44, height: 44).contentShape(Rectangle())
                     }
                     .buttonStyle(.borderless)
                     .accessibilityLabel("\(item.t) 더 보기")
                 }
                     .swipeActions(edge: .trailing) {
-                        Button { music.play(ctx: ctx, item: item, next: true) } label: { Label("다음에", systemImage: "text.insert") }
+                        Button { act(item,.last) } label: { Label("이 다음에 재생", systemImage: "text.line.last.and.arrowtriangle.forward") }
+                            .tint(.orange)
+                        Button { act(item,.next) } label: { Label("바로 다음에 재생", systemImage: "text.line.first.and.arrowtriangle.forward") }
                             .tint(.accentColor)
                     }
-                    .contextMenu {
-                        Button { music.play(ctx: ctx, item: item, next: false) } label: { Label("지금 틀기", systemImage: "play.fill") }
-                        Button { music.play(ctx: ctx, item: item, next: true) } label: { Label("바로 다음에 틀기", systemImage: "text.insert") }
-                    }
+                    .contextMenu { queueButtons(item) }
             } else {
                 NavigationLink(destination: MusicPageView(source: .open(ctx, item), title: item.t)) { MusicRow(item: item) }
+                    .simultaneousGesture(TapGesture().onEnded { onPick?(item) })
             }
         }
     }
+
+    @ViewBuilder private func queueButtons(_ item: LaptopMusic.Item) -> some View {
+        Button { act(item,.next) } label: { Label("바로 다음에 재생", systemImage: "text.line.first.and.arrowtriangle.forward") }
+        Button { act(item,.last) } label: { Label("이 다음에 재생", systemImage: "text.line.last.and.arrowtriangle.forward") }
+    }
 }
 
-struct MusicGroup: Identifiable {
-    enum Style { case rows, cards, circles }
-    let id: Int
-    let title: String
-    let items: [LaptopMusic.Item]
+enum MusicResults {
+    static let kinds = ["song": "노래", "album": "앨범", "playlist": "플레이리스트", "artist": "아티스트"]
 
-    var style: Style {
-        if items.allSatisfy({ $0.k == "album" || $0.k == "playlist" }) { return .cards }
-        if items.allSatisfy({ $0.k == "artist" }) { return .circles }
-        return .rows
-    }
-
-    static func split(_ items: [LaptopMusic.Item], fallback: String) -> [MusicGroup] {
-        var out: [MusicGroup] = []
-        var cur: [LaptopMusic.Item] = []
-        var name: String?
-        func flush() {
-            if !cur.isEmpty { out.append(MusicGroup(id: out.count, title: name.flatMap { $0.isEmpty ? nil : $0 } ?? fallback, items: cur)) }
-            cur = []
-        }
+    static func flat(_ items: [LaptopMusic.Item]) -> [LaptopMusic.Item] {
+        var seen = Set<String>()
+        var out: [LaptopMusic.Item] = []
         for x in items {
-            if x.g != name { flush(); name = x.g }
-            cur.append(x)
+            let kind = kinds[x.k] ?? ""
+            var bare = x.s
+            if !kind.isEmpty, bare.hasPrefix("\(kind) · ") { bare.removeFirst(kind.count + 3) }
+            if bare == kind { bare = "" }
+            guard seen.insert("\(x.k)\u{1f}\(x.t)\u{1f}\(bare)").inserted else { continue }
+            let sub = kind.isEmpty ? x.s : (x.k == "artist" || bare.isEmpty ? kind : "\(kind) · \(bare)")
+            out.append(LaptopMusic.Item(i: x.i, t: x.t, s: sub, k: x.k, d: nil, a: x.a, n: nil, g: x.g, e: x.e))
         }
-        flush()
         return out
-    }
-}
-
-struct MusicShelf: View {
-    let ctx: String
-    let items: [LaptopMusic.Item]
-    let round: Bool
-
-    private var side: CGFloat { round ? 96 : 136 }
-
-    var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            LazyHStack(alignment: .top, spacing: 14) {
-                ForEach(items) { item in
-                    NavigationLink(destination: MusicPageView(source: .open(ctx, item), title: item.t)) {
-                        VStack(alignment: round ? .center : .leading, spacing: 4) {
-                            cover(item)
-                                .padding(.bottom, 2)
-                            Text(item.t).font(.footnote).lineLimit(1)
-                                .multilineTextAlignment(round ? .center : .leading)
-                            if !round, !item.s.isEmpty {
-                                Text(item.s).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                            }
-                        }
-                        .frame(width: side)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityElement(children: .combine)
-                }
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
-        }
-        .listRowInsets(EdgeInsets())
-    }
-
-    @ViewBuilder private func cover(_ item: LaptopMusic.Item) -> some View {
-        let art = ZStack {
-            Color(.tertiarySystemFill)
-            if let a = item.a, let url = URL(string: a) {
-                CoverImage(url: url)
-            } else {
-                Image(systemName: round ? "person.fill" : item.k == "playlist" ? "music.note.list" : "square.stack")
-                    .font(.title).foregroundStyle(.secondary)
-            }
-        }
-        .frame(width: side, height: side)
-        .accessibilityHidden(true)
-        if round { art.clipShape(Circle()) }
-        else { art.clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous)) }
     }
 }
 
@@ -2225,20 +2195,14 @@ private struct MusicToast: ViewModifier {
     @State private var showPlayer = false
 
     private var state: String { music.now?.state ?? "none" }
-    private var hasTrack: Bool { state == "playing" || state == "paused" }
+    private var hasTrack: Bool { state == "playing" || state == "paused" || music.loadingPlay }
 
     func body(content: Content) -> some View {
         content.safeAreaInset(edge: .bottom) {
-            VStack(spacing: 8) {
-                if !music.note.isEmpty {
-                    Text(music.note).font(.subheadline)
-                        .padding(.horizontal, 16).padding(.vertical, 10)
-                        .background(.regularMaterial, in: Capsule())
-                        .accessibilityAddTraits(.updatesFrequently)
-                }
-                if hasTrack { miniBar }
-            }
-            .padding(.bottom, 8)
+            if hasTrack { miniBar.padding(.bottom, 8) }
+        }
+        .alert(music.failure ?? "", isPresented: Binding(get: { music.failure != nil }, set: { if !$0 { music.failure = nil } })) {
+            Button("확인", role: .cancel) {}
         }
         .musicPlayer($showPlayer)
         .onAppear { music.watch(true) }
@@ -2255,6 +2219,29 @@ private struct MusicToast: ViewModifier {
     }
 }
 
+struct RecentPick: Codable, Hashable {
+    let t: String
+    let s: String
+    let k: String
+    let a: String?
+    let e: Bool?
+    let q: String
+
+    private static let kinds = ["song": "노래", "album": "앨범", "playlist": "플레이리스트", "artist": "아티스트"]
+
+    init(_ item: LaptopMusic.Item, q: String) {
+        var s = item.s
+        for kind in Self.kinds.values where s.hasPrefix("\(kind) · ") { s.removeFirst(kind.count + 3) }
+        t = item.t; self.s = s; k = item.k; a = item.a; e = item.e; self.q = q
+    }
+
+    var item: LaptopMusic.Item {
+        let kind = Self.kinds[k] ?? ""
+        let sub = k == "artist" || s.isEmpty ? kind : (kind.isEmpty ? s : "\(kind) · \(s)")
+        return LaptopMusic.Item(i: -1, t: t, s: sub, k: k, d: nil, a: a, n: nil, g: nil, e: e)
+    }
+}
+
 struct MusicBrowser: View {
     @ObservedObject private var music = LaptopMusic.shared
     @State private var query = ""
@@ -2262,11 +2249,75 @@ struct MusicBrowser: View {
     @State private var result: LaptopMusic.Page?
     @State private var loading = false
     @State private var problem = ""
-    @AppStorage("musicRecentSearches") private var recentRaw = ""
-    private var recent: [String] { recentRaw.split(separator: "\n").map(String.init) }
+    @State private var searched = ""
+    @AppStorage("musicRecentPicks") private var recentData = ""
+    private var recent: [RecentPick] { (try? JSONDecoder().decode([RecentPick].self, from: Data(recentData.utf8))) ?? [] }
+    @State private var pending: (pick: RecentPick, how: LaptopMusic.PlayHow)?
+    @State private var openTarget: (ctx: String, item: LaptopMusic.Item)?
+    @State private var opening = false
+    @State private var askClear = false
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    private var wide: Bool { sizeClass == .regular }
 
-    private func remember(_ q: String) {
-        recentRaw = ([q] + recent.filter { $0.caseInsensitiveCompare(q) != .orderedSame }).prefix(5).joined(separator: "\n")
+    private var searchField: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+            TextField("아티스트, 노래, 가사 등", text: $query)
+                .submitLabel(.search)
+                .disableAutocorrection(true)
+                .textInputAutocapitalization(.never)
+                .onSubmit { search() }
+            if !query.isEmpty {
+                Button { query = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("지우기")
+            }
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 40)
+        .background(Color(.tertiarySystemFill), in: Capsule())
+    }
+
+    private var scopePicker: some View {
+        Picker("찾을 곳", selection: $lib) {
+            Text("Apple Music").tag(false)
+            Text("보관함").tag(true)
+        }
+        .pickerStyle(.segmented)
+    }
+
+    private func remember(_ item: LaptopMusic.Item, q: String) {
+        let r = RecentPick(item, q: q)
+        let list = [r] + recent.filter { !($0.k == r.k && $0.t == r.t && $0.s == r.s) }
+        recentData = (try? JSONEncoder().encode(Array(list.prefix(10)))).flatMap { String(data: $0, encoding: .utf8) } ?? ""
+    }
+
+    private func redo(_ p: RecentPick, _ how: LaptopMusic.PlayHow) {
+        pending = (p, how)
+        query = p.q
+        if lib { lib = false } else { search() }
+    }
+
+    private func resolvePending(_ r: LaptopMusic.Page) {
+        guard let p = pending else { return }
+        pending = nil
+        let items = r.items ?? []
+        guard let hit = items.first(where: { $0.k == p.pick.k && $0.t == p.pick.t && $0.s.hasSuffix(p.pick.s) })
+                ?? items.first(where: { $0.k == p.pick.k && $0.t == p.pick.t }) else {
+            music.failure = "검색 결과에 「\(p.pick.t)」이 없어요"
+            return
+        }
+        remember(hit, q: p.pick.q)
+        if hit.k == "song" {
+            music.play(ctx: r.ctx ?? "", item: hit, how: p.how)
+        } else {
+            openTarget = (r.ctx ?? "", hit)
+            opening = true
+        }
+    }
+
+    @ViewBuilder private var openDestination: some View {
+        if let o = openTarget { MusicPageView(source: .open(o.ctx, o.item), title: o.item.t) }
     }
 
     private var groups: [String] {
@@ -2278,33 +2329,22 @@ struct MusicBrowser: View {
     var body: some View {
         List {
             Section {
-                HStack(spacing: 12) {
-                    Image(systemName: "magnifyingglass").font(.title3).foregroundStyle(.tint).frame(minWidth: 28).accessibilityHidden(true)
-                    TextField("노래·앨범·아티스트", text: $query)
-                        .font(.subheadline)
-                        .submitLabel(.search)
-                        .disableAutocorrection(true)
-                        .textInputAutocapitalization(.never)
-                        .onSubmit { search() }
-                    if !query.isEmpty {
-                        Button { query = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary) }
-                            .buttonStyle(.borderless)
-                            .accessibilityLabel("지우기")
+                Group {
+                    if wide {
+                        HStack(spacing: 12) { searchField; scopePicker.frame(width: 300) }
+                    } else {
+                        VStack(spacing: 12) { searchField; scopePicker }
                     }
                 }
-                Picker("찾을 곳", selection: $lib) {
-                    Text("Apple Music").tag(false)
-                    Text("내 보관함").tag(true)
-                }
-                .pickerStyle(.segmented)
+                .padding(.vertical, 6)
+                .listRowSeparator(.hidden)
             }
             if loading {
-                Section {
-                    HStack(spacing: 12) {
-                        ProgressView().frame(minWidth: 28)
-                        Text(lib && result == nil && query.isEmpty ? "노트북 보관함 목록 읽는 중" : "노트북 Apple Music에서 찾는 중").font(.subheadline)
-                    }
-                }
+                ProgressView()
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
+                    .listRowSeparator(.hidden)
+                    .accessibilityLabel(lib && result == nil && query.isEmpty ? "보관함 읽는 중" : "찾는 중")
             }
             if !problem.isEmpty {
                 Section {
@@ -2314,35 +2354,51 @@ struct MusicBrowser: View {
                 }
             }
             if result == nil, !lib, query.isEmpty, !loading, !recent.isEmpty {
-                Section(header: Text("최근 찾은 것")) {
-                    ForEach(recent, id: \.self) { q in
-                        Button { query = q; search() } label: {
-                            HStack(spacing: 12) {
-                                Image(systemName: "clock.arrow.circlepath").font(.title3).foregroundStyle(.secondary).frame(minWidth: 28).accessibilityHidden(true)
-                                Text(q).font(.subheadline).foregroundStyle(.primary)
-                                Spacer(minLength: 8)
+                Section {
+                    ForEach(recent, id: \.self) { p in
+                        HStack(spacing: 12) {
+                            Button { redo(p, .now) } label: { MusicRow(item: p.item).contentShape(Rectangle()) }
+                                .buttonStyle(.plain)
+                                .accessibilityHint(p.k == "song" ? "노트북에서 재생해요" : "열어요")
+                            if p.k == "song" {
+                                Menu {
+                                    Button { redo(p, .next) } label: { Label("바로 다음에 재생", systemImage: "text.line.first.and.arrowtriangle.forward") }
+                                    Button { redo(p, .last) } label: { Label("이 다음에 재생", systemImage: "text.line.last.and.arrowtriangle.forward") }
+                                } label: {
+                                    Image(systemName: "ellipsis").font(.body.weight(.semibold)).foregroundStyle(.primary)
+                                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                                }
+                                .buttonStyle(.borderless)
+                                .accessibilityLabel("\(p.t) 더 보기")
+                            } else {
+                                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+                                    .frame(width: 44, height: 44).accessibilityHidden(true)
                             }
-                            .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
                     }
-                    Button("최근 찾은 것 지우기", role: .destructive) { recentRaw = "" }.font(.subheadline)
+                } header: {
+                    HStack {
+                        Text("최근 검색한 항목").font(.title3.weight(.bold)).foregroundStyle(.primary)
+                        Spacer()
+                        Button("지우기") { askClear = true }.font(.body)
+                    }
+                    .textCase(nil)
+                    .padding(.top, 8)
                 }
             }
             if let r = result {
                 if (r.items ?? []).isEmpty {
-                    Section(header: Text(r.title ?? "검색 결과")) {
-                        Text("찾은 게 없어요").font(.subheadline).foregroundStyle(.secondary)
+                    VStack(spacing: 4) {
+                        Text("‘\(searched)’에 대한 결과 없음").font(.title3.weight(.semibold)).multilineTextAlignment(.center)
+                        Text("철자를 확인하거나 새로운 검색을 시도하십시오.").font(.subheadline).foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
                     }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 40)
+                    .listRowSeparator(.hidden)
                 }
-                ForEach(MusicGroup.split(r.items ?? [], fallback: r.title ?? "검색 결과")) { grp in
-                    Section(header: Text(grp.title)) {
-                        switch grp.style {
-                        case .cards: MusicShelf(ctx: r.ctx ?? "", items: grp.items, round: false)
-                        case .circles: MusicShelf(ctx: r.ctx ?? "", items: grp.items, round: true)
-                        case .rows: MusicItems(ctx: r.ctx ?? "", items: grp.items)
-                        }
-                    }
+                Section {
+                    MusicItems(ctx: r.ctx ?? "", items: MusicResults.flat(r.items ?? [])) { remember($0, q: searched) }
                 }
             } else if lib {
                 ForEach(groups, id: \.self) { g in
@@ -2366,7 +2422,8 @@ struct MusicBrowser: View {
                 }
             }
         }
-        .listStyle(.insetGrouped)
+        .listStyle(.plain)
+        .background(NavigationLink(destination: openDestination, isActive: $opening) { EmptyView() }.hidden())
         .navigationTitle("곡 고르기")
         .navigationBarTitleDisplayMode(.inline)
         .onChange(of: query) { q in
@@ -2376,6 +2433,12 @@ struct MusicBrowser: View {
             if !query.isEmpty { search() } else if on { Task { @MainActor in await loadNav() } }
         }
         .refreshable { if lib && result == nil { await loadNav(fresh: true) } }
+        .alert("검색 내역을 지우겠습니까?", isPresented: $askClear) {
+            Button("취소", role: .cancel) {}
+            Button("검색 내역 지우기", role: .destructive) { recentData = "" }
+        } message: {
+            Text("검색 내역을 지우면 이 기기에서 검색 기록이 제거됩니다.")
+        }
         .modifier(MusicToast())
     }
 
@@ -2410,7 +2473,6 @@ struct MusicBrowser: View {
     private func search() {
         let q = query.trimmingCharacters(in: .whitespaces)
         guard !q.isEmpty else { return }
-        remember(q)
         problem = ""
         loading = true
         Task {
@@ -2418,10 +2480,10 @@ struct MusicBrowser: View {
                 let r = try await music.call("SEARCH \(LaptopMusic.b64(q)) \(lib ? "lib" : "cat")", LaptopMusic.Page.self)
                 await MainActor.run {
                     loading = false
-                    if r.ok { result = r } else { problem = r.note ?? "못 찾았어요" }
+                    if r.ok { result = r; searched = q; resolvePending(r) } else { pending = nil; problem = r.note ?? "못 찾았어요" }
                 }
             } catch {
-                await MainActor.run { loading = false; problem = "노트북에 닿지 않아요. 같은 Wi-Fi인지 봐 주세요" }
+                await MainActor.run { loading = false; pending = nil; problem = "노트북에 닿지 않아요. 같은 Wi-Fi인지 봐 주세요" }
             }
         }
     }
@@ -2487,7 +2549,7 @@ struct MusicPageView: View {
                 }
             }
         }
-        .listStyle(.insetGrouped)
+        .listStyle(.plain)
         .navigationTitle(page?.head == nil ? title : "")
         .navigationBarTitleDisplayMode(.inline)
         .modifier(MusicToast())

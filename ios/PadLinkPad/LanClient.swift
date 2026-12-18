@@ -154,6 +154,7 @@ final class LanClient {
         var conn: Conn?
         let seq = beginReach()
         var netDown = false
+        let t0 = Date()
         for h in order {
             let c = Conn(host: h, port: port, queue: queue, noDelay: noDelay)
             do {
@@ -183,8 +184,11 @@ final class LanClient {
             event("Wi-Fi \(h):\(port) 다시 닿음(그동안 같은 실패 \(hidden)번은 안 적음)")
         }
         report(.ok, seq)
+        lastConnectMs = Int(Date().timeIntervalSince(t0) * 1000)
         return c
     }
+
+    private(set) var lastConnectMs = 0
 
     private let failLock = NSLock()
     private var failedHosts = Set<String>()

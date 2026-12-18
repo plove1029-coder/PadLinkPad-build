@@ -68,8 +68,10 @@ final class Link: NSObject, ObservableObject {
                 if self.wifi != r { event("Wi-Fi 상태: \(r)") }
                 self.wifi = r
                 self.diagnoseWifi(r)
+                if r == .ok { self.retryUnsentImage() }
             }
         }
+        ScreenshotCopier.shared.onCopied = { [weak self] d in self?.sendScreenshot(d) }
         pathMonitor.pathUpdateHandler = { [weak self] path in
             let vpn = path.usesInterfaceType(.other)
             DispatchQueue.main.async {
@@ -414,24 +416,55 @@ final class Link: NSObject, ObservableObject {
             activity("클립보드를 읽지 못했어요 — 설정 › PadLink › 다른 앱에서 붙여넣기 › 허용", error: true)
             return
         }
+        sendImage(d)
+    }
+
+    private func sendScreenshot(_ d: Data) {
+        let png = d.starts(with: [0x89, 0x50, 0x4E, 0x47]), jpeg = d.starts(with: [0xFF, 0xD8])
+        guard png || jpeg else { return }
+        lastChange = UIPasteboard.general.changeCount
+        guard connected else { unsentImage = (d, Date()); event("연결이 끊겨 스크린샷은 다시 붙으면 보냄"); return }
+        sendImage(d)
+    }
+
+    private var lastImage: (data: Data, at: Date)?
+    private var unsentImage: (data: Data, at: Date)?
+
+    private func sendImage(_ d: Data, retry: Bool = false) {
+        if !retry, let l = lastImage, Date().timeIntervalSince(l.at) < 120, l.data == d {
+            event("\(me) 사진이 방금 보내거나 받은 것과 같아 안 보냄")
+            return
+        }
+        lastImage = (d, Date())
         guard wifiFirst || !bleCarry else { bleSendImage(d); return }
         Task {
             let bt = await BackgroundTime("사진 보내기")
-            event("사진 보내기 시작(\(d.count / 1024)KB, \(Self.appState()))")
+            let t0 = Date()
+            event("사진 보내기 시작(\(d.count / 1024)KB, \(Self.appState())\(retry ? ", 다시" : ""))")
             do {
                 try await LanClient.shared.request("PUT \(d.count)", body: .data(d))
-                event("\(self.me) 사진 보냄(\(d.count / 1024)KB)")
+                let ms = Int(Date().timeIntervalSince(t0) * 1000)
+                event("\(self.me) 사진 보냄(\(d.count / 1024)KB, 연결 \(LanClient.shared.lastConnectMs)ms, 전체 \(ms)ms)")
                 activity("사진 보냄 (\(d.count / 1024)KB)")
             } catch {
                 event("사진 보내기 실패(\(Self.appState())): \(error.localizedDescription)")
                 if await MainActor.run(body: { self.bleCarry && self.bleReady }) {
                     await MainActor.run { self.bleSendImage(d) }
                 } else {
-                    activity(Self.failText("사진을 보내지 못했어요", error), error: true)
+                    await MainActor.run { self.unsentImage = (d, Date()) }
+                    activity(Self.failText("사진을 보내지 못했어요 — Wi-Fi가 다시 닿으면 보낼게요", error), error: true)
                 }
             }
             await bt.end()
         }
+    }
+
+    private func retryUnsentImage() {
+        guard let u = unsentImage else { return }
+        unsentImage = nil
+        guard Date().timeIntervalSince(u.at) < 60 else { return }
+        event("못 보낸 사진 다시 보내기")
+        sendImage(u.data, retry: true)
     }
 
     private func receiveImage(id: Int) {
@@ -444,6 +477,7 @@ final class Link: NSObject, ObservableObject {
                 await MainActor.run {
                     UIPasteboard.general.setItems([["public.png": d]], options: [.localOnly: true])
                     self.lastChange = UIPasteboard.general.changeCount
+                    self.lastImage = (d, Date())
                 }
                 await MainActor.run { if self.pendingImage == id { self.pendingImage = nil } }
                 event("노트북 사진 받음(\(d.count / 1024)KB)")
@@ -472,6 +506,7 @@ final class Link: NSObject, ObservableObject {
     private var lastVpn: Bool?
 
     private func retryPending() {
+        retryUnsentImage()
         if let id = pendingImage {
             pendingImage = nil
             event("못 받은 사진 다시 받기")
