@@ -64,9 +64,9 @@ extension StatusChip {
     static func expiry() -> [StatusChip] {
         guard let exp = AppExpiry.date else { return [] }
         let hours = exp.timeIntervalSinceNow / 3600
-        let left = hours >= 48 ? "\(Int(hours / 24))일" : hours >= 1 ? "\(Int(hours))시간" : "곧 만료"
-        return [hours < AppExpiry.warnHours ? StatusChip(tone: .warn, text: "앱 기한 \(left) · SideStore에서 갱신")
-                                            : StatusChip(tone: .good, text: "앱 기한 \(left)")]
+        guard hours < AppExpiry.warnHours else { return [] }
+        let left = hours >= 1 ? "\(Int(hours))시간" : "곧 만료"
+        return [StatusChip(tone: .warn, text: "앱 기한 \(left) · SideStore에서 갱신")]
     }
 }
 
@@ -276,7 +276,7 @@ struct HelpLinks: View {
                 Button(action: onboarding) { row("사용 안내 다시 보기", "questionmark.circle") }
                 Divider().padding(.leading, 48)
             }
-            NavigationLink { HelpView(phone: phone) } label: { row("자주 막히는 것", "lightbulb") }
+            NavigationLink { HelpView(phone: phone) } label: { row("도움말", "lightbulb") }
             Divider().padding(.leading, 48)
             NavigationLink { DiagnosticsView().environmentObject(EventLog.shared) } label: { row("진단 기록 보기", "stethoscope") }
         }
@@ -302,6 +302,14 @@ struct HelpView: View {
 
     private var items: [(String, String)] {
         var a: [(String, String)] = [
+            ("노트북 음악은 어떻게 틀어요?",
+             "홈 「노트북 음악 › 곡 고르기」에서 찾아 누르면 노트북 Apple Music에서 틀어요. 곡 옆 … 에서 「바로 다음에 틀기」도 돼요. 단축어를 만들어 두었으면 Apple Music 앱 공유 › 「노트북에서 틀기」, 시리에게 「노트북에서 틀어줘」로도 틀어요."),
+            ("노트북 소리를 여기서 들으려면",
+             "홈 「소리」에서 「듣기」를 고르세요. 노트북·다른 기기와 같은 때 나요. 어긋나게 들리면 「귀로 맞추기」를 펼쳐 맞추세요."),
+            ("여기서 튼 소리를 노트북으로 보내려면",
+             "홈 「소리」에서 「보내기」를 고르고, 아래에 뜨는 목록에서 노트북을 고르세요. 이 기기는 조용해지고 노트북·다른 기기에서 나요. 「듣기」와 함께 켤 수는 없어요."),
+            ("소리 크기는 어디서 바꿔요?",
+             "홈 「소리 › 볼륨 믹서」에서 노트북·기기·앱마다 바꿔요. 노트북 트레이 왼쪽 클릭 › 「볼륨 믹서…」도 같은 화면이에요."),
             ("클립보드는 어떻게 오가요?",
              "글·사진을 복사하면 노트북으로, 노트북에서 복사하면 여기로 저절로 와요. 앱을 닫아도 오가게 하려면 홈의 「뒤에서 켜 두기」를 켜세요."),
             ("「붙여넣기 허용」 창이 계속 떠요",
@@ -319,6 +327,8 @@ struct HelpView: View {
             a.insert(("노트북을 못 찾아요",
                       "노트북 트레이 PadLink 오른쪽 클릭 › 「아이폰 연결 QR…」을 카메라로 다시 찍으세요. 같은 Wi-Fi가 아니어도 블루투스로 붙어 있으면 클립보드는 오가요."), at: 0)
         } else {
+            a.insert(("커서를 아이패드로 옮기려면",
+                      "노트북 화면 끝으로 커서를 밀면 넘어와요. 어느 쪽 끝인지는 노트북 트레이 오른쪽 클릭 › 「기기 위치」에서 바꿔요. 키보드만 보내려면 노트북에서 Shift를 두 번 누르세요(돌아갈 때도 Shift 두 번)."), at: 0)
             a.insert(("키보드·마우스가 안 붙어요",
                       "설정 › 블루투스에서 노트북을 눌러 연결해 보세요. 안 되면 노트북 트레이 오른쪽 클릭 › 「블루투스 다시 맺기 › 아이패드…」를 따라 하세요."), at: 0)
         }
@@ -335,7 +345,7 @@ struct HelpView: View {
                 .padding(.vertical, 4)
             }
         }
-        .navigationTitle("자주 막히는 것")
+        .navigationTitle("도움말")
         .navigationBarTitleDisplayMode(.inline)
     }
 }

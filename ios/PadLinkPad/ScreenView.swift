@@ -895,17 +895,6 @@ private struct InfoPanel: View {
 
     var body: some View {
         Form {
-            Section("화면") {
-                row("방식", mirror ? "복제" : "확장")
-                if let r = report {
-                    row("압축", r.codec)
-                    row("프레임", String(format: "%.0f fps", r.fps))
-                    row("데이터", String(format: "%.1f Mbps", r.mbps))
-                    row("전송 지연", ms(r.netMid) + (r.netMax.map { String(format: " (최대 %.0f ms)", $0) } ?? ""))
-                    row("왕복", ms(r.rtt))
-                    row("재생 여유", String(format: "%.0f ms", r.delay))
-                }
-            }
             if mirror && sound {
                 Section {
                     Toggle("동시 재생", isOn: Binding(get: { instant }, set: { instant = $0; ScreenAudio.instant = $0 }))
@@ -916,8 +905,21 @@ private struct InfoPanel: View {
                             }
                         }
                     }
+                } header: {
+                    Text("소리 맞추기")
                 } footer: {
                     Text("노트북과 아이패드 소리가 같은 때 나게 해요. 아이패드는 소리를 바로 내고, 노트북은 아이패드에 맞춰 조금 늦게 내요(노트북에 VB-Cable 필요). 노트북 소리가 늦게 들리면 「노트북 맞추기」를 −로, 빠르면 +로.")
+                }
+            }
+            Section("화면") {
+                row("방식", mirror ? "복제" : "확장")
+                if let r = report {
+                    row("압축", r.codec)
+                    row("프레임", String(format: "%.0f fps", r.fps))
+                    row("데이터", String(format: "%.1f Mbps", r.mbps))
+                    row("전송 지연", ms(r.netMid) + (r.netMax.map { String(format: " (최대 %.0f ms)", $0) } ?? ""))
+                    row("왕복", ms(r.rtt))
+                    row("재생 여유", String(format: "%.0f ms", r.delay))
                 }
             }
             Section("소리") {

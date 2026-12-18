@@ -26,7 +26,7 @@ struct PhoneView: View {
                                       actionTitle: "켜기") { pip.start() }
                         }
                         if link.connected, !link.classicOk {
-                            NoticeRow(symbol: "link", text: "노트북 일반 블루투스가 안 붙어 단축어 자동화가 안 돌아요",
+                            NoticeRow(symbol: "link", text: "마우스 쓸 때 AssistiveTouch가 저절로 안 켜져요",
                                       actionTitle: "다시 연결", busy: link.classicRetrying) { link.retryClassic() }
                         }
                         AdaptiveStack(spacing: 12) {
@@ -34,8 +34,8 @@ struct PhoneView: View {
                             ActionTile(title: "클립보드 보내기", symbol: "doc.on.clipboard") { link.sendPasteboardNow() }
                         }
                         .disabled(!link.connected)
-                        SpeakerCard()
                         MusicCard(enabled: link.connected && link.wifi == .ok)
+                        SoundCard()
                         ActivityCard()
                         KeepAliveCard(pip: pip)
                     }

@@ -382,7 +382,8 @@ struct RoutePicker: UIViewRepresentable {
     func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
 }
 
-struct SpeakerCard: View {
+struct SoundCard: View {
+    enum Mode: Hashable { case off, listen, send }
     @ObservedObject var speaker = Speaker.shared
     @AppStorage(Speaker.laptopTrimKey) private var laptopTrim = -25
 
@@ -431,76 +432,93 @@ struct SpeakerCard: View {
         .accessibilityHint(hint)
     }
 
-    var body: some View {
-        VStack(spacing: 16) {
-            speakerPart.homeCard()
-            MixerCard()
-            sendPart.homeCard()
+    private var mode: Mode {
+        if speaker.sendBusy { return speaker.sendWant ? .send : speaker.on ? .listen : .off }
+        return speaker.sending ? .send : speaker.on ? .listen : .off
+    }
+
+    private func choose(_ m: Mode) {
+        switch m {
+        case .off:
+            if speaker.on { speaker.set(false) }
+            if speaker.sending { speaker.setSending(false) }
+        case .listen: speaker.set(true)
+        case .send: speaker.setSending(true)
         }
     }
 
-    private var speakerPart: some View {
+    private var subtitle: String {
+        if speaker.sendBusy { return speaker.sendWant ? "노트북이 받을 준비를 하는 중이에요" : "보내기를 끄는 중이에요" }
+        switch mode {
+        case .off: return "노트북 소리를 여기서 듣거나, 여기서 튼 소리를 노트북으로 보내요"
+        case .listen: return "노트북 소리를 이 \(Speaker.deviceName == "아이폰" ? "아이폰(연결된 블루투스 스피커)" : "아이패드")에서 같은 때 함께 내요"
+        case .send: return "여기서 튼 소리를 노트북·다른 기기에서 같은 때 내요. 이 기기는 조용해져요"
+        }
+    }
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Toggle(isOn: Binding(get: { speaker.on }, set: { speaker.set($0) })) {
-                HStack(spacing: 12) {
-                    Image(systemName: "hifispeaker.fill").font(.title3).foregroundStyle(.tint).frame(minWidth: 28).accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("스피커로 쓰기").font(.headline)
-                        Text(speaker.sending && !speaker.on ? "노트북으로 소리 보내기를 끄면 켤 수 있어요"
-                             : "노트북 소리를 이 \(Speaker.deviceName == "아이폰" ? "아이폰(연결된 블루투스 스피커)" : "아이패드")에서 같은 때 함께 내요")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
+            HStack(spacing: 12) {
+                Group {
+                    if speaker.sendBusy { ProgressView() }
+                    else { Image(systemName: mode == .send ? "airplayaudio" : "hifispeaker.fill").font(.title3).foregroundStyle(.tint) }
+                }
+                .frame(minWidth: 28).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("소리").font(.headline)
+                    Text(subtitle).font(.caption).foregroundStyle(.secondary)
                 }
             }
-            .disabled(speaker.sendBusy || (speaker.sending && !speaker.on))
-            if speaker.on {
-                Divider()
-                let l = look
-                HStack(spacing: 12) {
-                    Group {
-                        if l.spinner { ProgressView() } else { Image(systemName: l.symbol).foregroundStyle(l.color) }
-                    }
-                    .font(.title3).frame(minWidth: 28)
-                    .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(l.title).font(.subheadline.weight(.semibold))
-                        Text(l.detail).font(.caption).foregroundStyle(.secondary)
-                    }
+            Picker("소리", selection: Binding(get: { mode }, set: { choose($0) })) {
+                Text("끔").tag(Mode.off).accessibilityLabel("끔")
+                Text("듣기").tag(Mode.listen).accessibilityLabel("노트북 소리를 여기서 듣기")
+                Text("보내기").tag(Mode.send).accessibilityLabel("여기 소리를 노트북으로 보내기")
+            }
+            .pickerStyle(.segmented)
+            .disabled(speaker.sendBusy)
+            if mode == .listen && speaker.on { listenPart }
+            if mode == .send || !speaker.sendNote.isEmpty && !speaker.on { sendPart }
+            Divider()
+            mixerRow
+        }
+        .homeCard()
+    }
+
+    private var listenPart: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Divider()
+            let l = look
+            HStack(spacing: 12) {
+                Group {
+                    if l.spinner { ProgressView() } else { Image(systemName: l.symbol).foregroundStyle(l.color) }
                 }
-                .accessibilityElement(children: .combine)
-                Divider()
-                Text("귀로 맞추기").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                trimRow("\(output) 맞추기", "늦게 들리면 +, 이르면 −", $speaker.deviceTrim, -300...300)
-                trimRow("노트북 스피커 맞추기", "노트북이 늦게 들리면 −, 이르면 +", $laptopTrim, -100...100)
-                if !speaker.detail.isEmpty {
-                    DisclosureGroup("자세히") {
+                .font(.title3).frame(minWidth: 28)
+                .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(l.title).font(.subheadline.weight(.semibold))
+                    Text(l.detail).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .accessibilityElement(children: .combine)
+            DisclosureGroup {
+                VStack(alignment: .leading, spacing: 12) {
+                    trimRow("\(output) 맞추기", "늦게 들리면 +, 이르면 −", $speaker.deviceTrim, -300...300)
+                    trimRow("노트북 스피커 맞추기", "노트북이 늦게 들리면 −, 이르면 +", $laptopTrim, -100...100)
+                    if !speaker.detail.isEmpty {
                         Text(speaker.detail).font(.caption2).foregroundStyle(.secondary).textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 4)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .font(.caption)
                 }
+                .padding(.top, 8)
+            } label: {
+                Text("귀로 맞추기").font(.subheadline)
             }
         }
     }
 
     private var sendPart: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Toggle(isOn: Binding(get: { speaker.sendBusy ? speaker.sendWant : speaker.sending }, set: { speaker.setSending($0) })) {
-                HStack(spacing: 12) {
-                    Group {
-                        if speaker.sendBusy { ProgressView() } else { Image(systemName: "airplayaudio").font(.title3).foregroundStyle(.tint) }
-                    }
-                    .frame(minWidth: 28).accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("노트북으로 소리 보내기").font(.headline)
-                        Text(speaker.sendBusy ? (speaker.sendWant ? "노트북이 받을 준비를 하는 중이에요" : "끄는 중이에요")
-                             : speaker.on && !speaker.sending ? "스피커로 쓰기를 끄면 켤 수 있어요"
-                             : "이 기기에서 튼 소리를 노트북·다른 기기에서 같은 때 내요. 이 기기는 조용해져요")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-            }
-            .disabled(speaker.sendBusy || (speaker.on && !speaker.sending))
+            Divider()
             if !speaker.sendNote.isEmpty {
                 Text(speaker.sendNote).font(.caption).foregroundStyle(.secondary)
             }
@@ -509,5 +527,19 @@ struct SpeakerCard: View {
                 RoutePicker().frame(height: 44)
             }
         }
+    }
+
+    private var mixerRow: some View {
+        NavigationLink { MixerView() } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "slider.horizontal.3").font(.title3).foregroundStyle(.tint).frame(minWidth: 28).accessibilityHidden(true)
+                Text("볼륨 믹서").font(.subheadline)
+                Spacer(minLength: 8)
+                Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary).accessibilityHidden(true)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("노트북·기기·앱 소리 크기를 한 화면에서 바꿔요")
     }
 }

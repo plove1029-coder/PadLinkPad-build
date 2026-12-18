@@ -22,8 +22,8 @@ struct ContentView: View {
                                   actionTitle: "켜기") { pip.start() }
                     }
                     actions
-                    SpeakerCard()
                     MusicCard(enabled: link.connected && !link.wifi.isBad)
+                    SoundCard()
                     ActivityCard()
                     KeepAliveCard(pip: pip, tile: CGSize(width: 120, height: 90))
                     HelpLinks(phone: false) { showOnboarding = true }

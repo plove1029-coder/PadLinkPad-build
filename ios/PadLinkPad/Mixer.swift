@@ -79,25 +79,6 @@ final class LaptopMixer: ObservableObject {
     }
 }
 
-struct MixerCard: View {
-    var body: some View {
-        NavigationLink { MixerView() } label: {
-            HStack(spacing: 12) {
-                Image(systemName: "slider.horizontal.3").font(.title3).foregroundStyle(.tint).frame(minWidth: 28).accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("볼륨 믹서").font(.headline)
-                    Text("노트북·기기·앱 소리 크기를 한 화면에서 바꿔요").font(.caption).foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 4)
-                Image(systemName: "chevron.right").font(.footnote).foregroundStyle(.tertiary).accessibilityHidden(true)
-            }
-            .contentShape(Rectangle())
-            .homeCard()
-        }
-        .buttonStyle(.plain)
-    }
-}
-
 struct MixerView: View {
     @StateObject private var mixer = LaptopMixer()
 
