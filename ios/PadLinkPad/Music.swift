@@ -706,27 +706,40 @@ struct MusicCard: View {
     var enabled = true
     @State private var showPlayer = false
     @State private var showMusic = false
+    @State private var musicWithPlayer = false
+    @State private var showAbout = false
 
     private var state: String { music.now?.state ?? "none" }
     private var hasTrack: Bool { state == "playing" || state == "paused" }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Button { showMusic = true } label: {
-                HStack(spacing: 12) {
+            HStack(spacing: 12) {
+                Button { musicWithPlayer = false; showMusic = true } label: {
+                    HStack(spacing: 12) {
                     Image("AppleMusicWordmark").resizable().scaledToFit().frame(height: 17)
                         .padding(.leading, 3)
                         .foregroundStyle(.primary)
                         .accessibilityLabel("Apple Music")
-                    Spacer(minLength: 8)
-                    Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary).accessibilityHidden(true)
+                        Spacer(minLength: 8)
+                    }
+                    .contentShape(Rectangle())
                 }
-                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+                Button { showAbout = true } label: {
+                    Image(systemName: "info.circle").font(.title3).frame(width: 36, height: 36).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).foregroundStyle(.secondary)
+                .accessibilityLabel("설명")
+                .alert("Apple Music", isPresented: $showAbout) {
+                    Button("확인", role: .cancel) {}
+                } message: {
+                    Text("노트북 Apple Music을 여기서 고르고 틀어요")
+                }
             }
-            .buttonStyle(.plain)
             Divider()
             if hasTrack {
-                NowPlayingRow(art: 28) { showPlayer = true }
+                NowPlayingRow(art: 28) { musicWithPlayer = true; showMusic = true }
             } else {
                 emptyRow
             }
@@ -745,7 +758,6 @@ struct MusicCard: View {
             if !music.note.isEmpty {
                 Text(music.note).font(.caption).foregroundStyle(.secondary)
             }
-            Text("노트북 Apple Music을 여기서 고르고 틀어요").font(.caption).foregroundStyle(.secondary)
         }
         .homeCard()
         .disabled(!enabled)
@@ -753,8 +765,8 @@ struct MusicCard: View {
         .onAppear { music.watch(true) }
         .onDisappear { music.watch(false) }
         .musicPlayer($showPlayer)
-        .fullScreenCover(isPresented: $showMusic) { MusicRoot() }
-        .onChange(of: music.goRequest) { r in if r != nil, !showMusic { showMusic = true } }
+        .fullScreenCover(isPresented: $showMusic) { MusicRoot(startWithPlayer: musicWithPlayer) }
+        .onChange(of: music.goRequest) { r in if r != nil, !showMusic { musicWithPlayer = false; showMusic = true } }
     }
 
     private var emptyRow: some View {
@@ -2730,6 +2742,9 @@ struct MusicBrowser: View {
 
     var body: some View {
         List {
+            if !wide {
+                MusicTabHeading(title: "검색").listRowInsets(EdgeInsets()).listRowSeparator(.hidden)
+            }
             Section {
                 Group {
                     if wide {

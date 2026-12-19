@@ -504,7 +504,7 @@ struct SoundCard: View {
                 Button { showAdjust = true } label: {
                     Image(systemName: "info.circle").font(.title3).frame(width: 36, height: 36).contentShape(Rectangle())
                 }
-                .buttonStyle(.plain).foregroundStyle(.tint)
+                .buttonStyle(.plain).foregroundStyle(.secondary)
                 .accessibilityLabel("기기 조정")
             }
         }

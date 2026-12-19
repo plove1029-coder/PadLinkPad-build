@@ -249,17 +249,38 @@ extension View {
 
     @ViewBuilder func musicTabTitle(_ on: Bool = true, title: String = "") -> some View {
         if on, !title.isEmpty, #available(iOS 26.0, *) {
-            self.navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Text(title).font(.largeTitle.weight(.bold)).lineLimit(1).fixedSize()
-                            .accessibilityAddTraits(.isHeader)
-                    }
-                    .sharedBackgroundVisibility(.hidden)
-                    ToolbarItem(placement: .principal) { Color.clear.frame(width: 1, height: 1).accessibilityHidden(true) }
-                }
+            self.toolbar(.hidden, for: .navigationBar)
         } else if on, #available(iOS 17.0, *) { self.toolbarTitleDisplayMode(.inlineLarge) }
         else { self.navigationBarTitleDisplayMode(.inline) }
+    }
+}
+
+struct MusicTabHeading: View {
+    let title: String
+    var on = true
+    var lead: CGFloat = 20
+    @Environment(\.musicClose) private var close
+
+    var body: some View {
+        if on, #available(iOS 26.0, *) {
+            HStack(spacing: 8) {
+                Text(title).font(.largeTitle.weight(.bold)).lineLimit(1)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 0)
+                if let close {
+                    Button(action: close) {
+                        Image(systemName: "xmark").font(.body.weight(.semibold)).foregroundStyle(.primary)
+                            .frame(width: 44, height: 44).contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .glass(Circle(), interactive: true)
+                    .accessibilityLabel("닫기")
+                }
+            }
+            .padding(.horizontal, lead)
+            .padding(.top, 6)
+            .padding(.bottom, 4)
+        }
     }
 }
 
@@ -296,6 +317,7 @@ struct MusicStack<C: View>: View {
 
 struct MusicRoot: View {
     enum Pick: Hashable { case home, new, radio, library, search, nav(String, String) }
+    var startWithPlayer = false
     @State private var pick: Pick = .home
     @State private var showPlayer = false
     @ObservedObject private var music = LaptopMusic.shared
@@ -313,7 +335,10 @@ struct MusicRoot: View {
         .musicPlayer($showPlayer)
         .task { await loadNav() }
         .onChange(of: music.goRequest) { r in if r != nil, case .nav = pick { pick = .home } }
-        .onAppear { music.watch(true) }
+        .onAppear {
+            music.watch(true)
+            if startWithPlayer { DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { open(nil) } }
+        }
         .onDisappear { music.watch(false) }
     }
 
@@ -572,7 +597,11 @@ private struct MusicAccessoryBar: View {
                     } else if music.loadingPlay {
                         Text("로드 중…").font(Self.appFont(.subheadline, .semibold)).lineLimit(1)
                     } else {
-                        MarqueeText(text: music.now?.title ?? "", font: Self.appFont(.subheadline, .semibold))
+                        if inline {
+                            MarqueeText(text: music.now?.title ?? "", font: Self.appFont(.subheadline, .semibold))
+                        } else {
+                            Text(music.now?.title ?? "").font(Self.appFont(.subheadline, .semibold)).lineLimit(1)
+                        }
                         Text(music.now?.artistName ?? "").font(Self.appFont(.caption1, .regular)).foregroundStyle(.secondary).lineLimit(1)
                     }
                 }
@@ -630,6 +659,7 @@ struct MusicHomeTab: View {
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
+                MusicTabHeading(title: "홈", on: !wide, lead: MusicMetrics.lead(wide))
                 if let p = store.home, let sections = p.sections, !sections.isEmpty {
                     ForEach(Array(sections.enumerated()), id: \.offset) { _, s in
                         MusicShelf(section: s, width: width)
@@ -717,6 +747,11 @@ struct MusicLibraryTab: View {
 
     var body: some View {
         List {
+            if size != .regular {
+                MusicTabHeading(title: "보관함")
+                    .listRowInsets(EdgeInsets())
+                    .listRowSeparator(.hidden)
+            }
             Section {
                 NavigationLink(destination: MusicPlaylistList()) { row("플레이리스트", "music.note.list") }
                 ForEach(music.nav.filter { $0.g == "보관함" }, id: \.self) { n in
@@ -1452,6 +1487,7 @@ struct MusicWebPage: View {
         let listAt = sections.firstIndex { $0.k == "list" }
         return ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
+                MusicTabHeading(title: title, on: root && size != .regular)
                 if let h = page?.head {
                     MusicHeader(kind: h.k, title: h.t, sub: h.s ?? "", meta: h.m ?? "",
                                 cover: MusicWeb.art(h.a, 600, 600), playable: h.u != nil && h.k != "artist" && h.k != "curator",
