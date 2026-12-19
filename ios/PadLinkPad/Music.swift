@@ -649,6 +649,17 @@ final class LaptopMusic: ObservableObject {
 }
 
 
+struct AppleMusicMark: View {
+    var size: CGFloat = 24
+    var body: some View {
+        RoundedRectangle(cornerRadius: size * 0.225, style: .continuous)
+            .fill(LinearGradient(colors: [Color(red: 0.98, green: 0.36, blue: 0.45), Color(red: 0.98, green: 0.14, blue: 0.23)],
+                                 startPoint: .top, endPoint: .bottom))
+            .frame(width: size, height: size)
+            .overlay(Image(systemName: "music.note").font(.system(size: size * 0.58, weight: .bold)).foregroundColor(.white))
+    }
+}
+
 struct MusicCard: View {
     @ObservedObject var music = LaptopMusic.shared
     @ObservedObject var speaker = Speaker.shared
@@ -690,8 +701,8 @@ struct MusicCard: View {
             Divider()
             Button { showMusic = true } label: {
                 HStack(spacing: 12) {
-                    Image(systemName: "magnifyingglass").font(.title3).foregroundStyle(.tint).frame(minWidth: 28).accessibilityHidden(true)
-                    Text("곡 고르기").font(.subheadline)
+                    AppleMusicMark().frame(minWidth: 28).accessibilityHidden(true)
+                    Text("Apple Music").font(.subheadline)
                     Spacer(minLength: 8)
                     Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary).accessibilityHidden(true)
                 }
@@ -717,7 +728,7 @@ struct MusicCard: View {
             Image(systemName: "music.note.list").font(.title3).foregroundStyle(.tint).frame(minWidth: 28).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(music.now == nil ? "노트북에 묻는 중" : "튼 곡이 없어요").font(.subheadline.weight(.semibold))
-                Text("아래 「곡 고르기」에서 찾아 틀어 보세요").font(.caption).foregroundStyle(.secondary)
+                Text("아래 「Apple Music」에서 찾아 틀어 보세요").font(.caption).foregroundStyle(.secondary)
             }
         }
         .accessibilityElement(children: .combine)
@@ -1850,16 +1861,34 @@ struct MusicPlayer: View {
     }
 
     @ViewBuilder private var volume: some View {
-        if speaker.on {
-            HStack(spacing: UIDevice.current.userInterfaceIdiom == .pad ? 10.5 : classicLook ? 16 : 11) {
+        let off = !speaker.on
+        HStack(spacing: UIDevice.current.userInterfaceIdiom == .pad ? 10.5 : classicLook ? 16 : 11) {
+            if off {
+                Button { wakeSpeaker() } label: {
+                    Image(systemName: "speaker.slash.fill").font(speakerFont).foregroundStyle(.secondary)
+                        .padding(10).contentShape(Rectangle()).padding(-10)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("음소거 풀기")
+                .accessibilityHint("스피커로 쓰기를 켜요")
+            } else {
                 Image(systemName: "speaker.fill").font(speakerFont).foregroundStyle(.secondary).accessibilityHidden(true)
-                VolumeBar().frame(height: 24)
-                Image(systemName: "speaker.wave.3.fill").font(speakerFont).foregroundStyle(.secondary).accessibilityHidden(true)
             }
-        } else {
-            Text("소리는 노트북에서 나요 · 「스피커로 쓰기」를 켜면 이 기기로 들어요")
-                .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            VolumeBar(muted: off, wake: wakeSpeaker).frame(height: 24)
+            Image(systemName: "speaker.wave.3.fill").font(speakerFont).foregroundStyle(.secondary).accessibilityHidden(true)
         }
+        .onAppear {
+            SystemVolume.shared.onRaise = { wakeSpeaker() }
+            if off { SystemVolume.shared.armButtons() }
+        }
+        .onChange(of: speaker.on) { on in if on { SystemVolume.shared.disarm() } else { SystemVolume.shared.armButtons() } }
+        .onDisappear { SystemVolume.shared.disarm(); SystemVolume.shared.onRaise = nil }
+    }
+
+    private func wakeSpeaker() {
+        guard !speaker.on else { return }
+        event("스피커로 쓰기 켬: 소리 막대·볼륨 올림(음소거처럼 보이던 막대)")
+        speaker.set(true)
     }
 }
 
@@ -1880,9 +1909,19 @@ final class SystemVolume: ObservableObject {
 
     private init() {
         obs = AVAudioSession.sharedInstance().observe(\.outputVolume, options: [.new]) { [weak self] s, _ in
-            DispatchQueue.main.async { self?.level = Double(s.outputVolume) }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                let v = Double(s.outputVolume)
+                self.level = v
+                if self.base >= 0 {
+                    if v > self.base + 0.001 { self.base = v; event("볼륨 버튼 올림(꺼 있던 스피커로 쓰기를 켬)"); self.onRaise?() }
+                    else if v < self.base { self.base = v }
+                }
+            }
         }
     }
+
+    func disarm() { base = -1 }
 
     private var owned: MPVolumeView?
     private var releaseWork: DispatchWorkItem?
@@ -1918,6 +1957,16 @@ final class SystemVolume: ObservableObject {
         host = v
         slider = nil
     }
+
+    func armButtons() {
+        let s = AVAudioSession.sharedInstance()
+        if s.category == .ambient || s.categoryOptions.contains(.mixWithOthers) { try? s.setActive(true) }
+        base = Double(s.outputVolume)
+        event(String(format: "볼륨 버튼 감시 켬(세션 %@, 지금 %.2f)", s.category.rawValue, s.outputVolume))
+    }
+
+    private var base = -1.0
+    var onRaise: (() -> Void)?
 
     func prepare() {
         DispatchQueue.main.async { self.attach(); self.host?.layoutIfNeeded(); self.slider = Self.findSlider(self.host); self.release() }
@@ -1965,19 +2014,22 @@ struct ThinSlider: View {
 }
 
 struct VolumeBar: View {
+    var muted = false
+    var wake: (() -> Void)? = nil
     @ObservedObject private var vol = SystemVolume.shared
     @State private var dragging = false
+    private var shown: Double { muted ? 0 : Double(vol.level) }
 
     var body: some View {
         GeometryReader { g in
             let w = max(g.size.width, 1)
             Group {
                 if classicLook {
-                    ThinSlider(fraction: Double(vol.level), knob: 20)
+                    ThinSlider(fraction: shown, knob: 20)
                 } else {
                     ZStack(alignment: .leading) {
                         Color.white.opacity(0.2)
-                        Rectangle().fill(Color.white.opacity(dragging ? 1 : 0.6)).frame(width: w * CGFloat(vol.level))
+                        Rectangle().fill(Color.white.opacity(dragging ? 1 : 0.6)).frame(width: w * CGFloat(shown))
                     }
                     .clipShape(Capsule())
                     .frame(height: dragging ? 10 : 7)
@@ -1986,15 +2038,18 @@ struct VolumeBar: View {
             .frame(maxHeight: .infinity)
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 0)
-                .onChanged { v in PullToClose.onBar = true; dragging = true; vol.set(Double(v.location.x / w)) }
+                .onChanged { v in PullToClose.onBar = true; dragging = true; if muted { wake?() }; vol.set(Double(v.location.x / w)) }
                 .onEnded { _ in dragging = false; vol.report() })
         }
         .onAppear { vol.prepare() }
         .animation(.easeOut(duration: 0.15), value: dragging)
         .accessibilityElement()
         .accessibilityLabel("이 기기 소리 크기")
-        .accessibilityValue("\(Int((vol.level * 100).rounded()))%")
-        .accessibilityAdjustableAction { d in vol.set(vol.level + (d == .increment ? 0.0625 : -0.0625)) }
+        .accessibilityValue(muted ? "음소거" : "\(Int((vol.level * 100).rounded()))%")
+        .accessibilityAdjustableAction { d in
+            if muted { wake?() }
+            vol.set(vol.level + (d == .increment ? 0.0625 : -0.0625))
+        }
     }
 }
 
@@ -2698,7 +2753,7 @@ struct MusicBrowser: View {
         .listStyle(.plain)
         .background(NavigationLink(destination: openDestination, isActive: $opening) { EmptyView() }.hidden())
         .navigationTitle(wide ? "" : "검색")
-        .navigationBarTitleDisplayMode(wide ? .inline : .large)
+        .navigationBarTitleDisplayMode(.inline)
         .onChange(of: query) { q in
             if q.isEmpty { result = nil; problem = ""; if lib { Task { @MainActor in await loadNav() } } }
         }
@@ -2823,9 +2878,6 @@ struct MusicPageView: View {
 
     var body: some View {
         List {
-            if let p = page, let h = p.head {
-                header(p, h)
-            }
             if !problem.isEmpty {
                 Section {
                     MusicProblemRow(text: problem, busy: loading) {
@@ -2835,6 +2887,9 @@ struct MusicPageView: View {
                 }
             }
             Section {
+                if let p = page, let h = p.head {
+                    header(p, h)
+                }
                 if loading && items.isEmpty {
                     HStack(spacing: 12) {
                         ProgressView().frame(minWidth: 28)
@@ -2972,16 +3027,14 @@ struct MusicPageView: View {
     }
 
     @ViewBuilder private func header(_ p: LaptopMusic.Page, _ h: LaptopMusic.Head) -> some View {
-        Section {
-            MusicHeader(kind: h.k, title: h.t, sub: web?.head?.s ?? h.s, meta: h.m, cover: cover, playable: p.all == true,
-                        badge: web?.head?.b, ink: deep,
-                        add: { await music.addToLibrary(ctx: p.ctx ?? "") },
-                        play: { music.playAll(ctx: p.ctx ?? "", shuffle: false) },
-                        shuffle: { music.playAll(ctx: p.ctx ?? "", shuffle: true) })
-                .listRowBackground(Color.clear)
-                .listRowSeparator(.hidden)
-                .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
-        }
+        MusicHeader(kind: h.k, title: h.t, sub: web?.head?.s ?? h.s, meta: h.m, cover: cover, playable: p.all == true,
+                    badge: web?.head?.b, ink: deep,
+                    add: { await music.addToLibrary(ctx: p.ctx ?? "") },
+                    play: { music.playAll(ctx: p.ctx ?? "", shuffle: false) },
+                    shuffle: { music.playAll(ctx: p.ctx ?? "", shuffle: true) })
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
+            .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
     }
 }
 

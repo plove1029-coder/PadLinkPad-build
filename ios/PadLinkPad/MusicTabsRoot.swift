@@ -539,7 +539,7 @@ struct MusicHomeTab: View {
             })
         }
         .navigationTitle("홈")
-        .navigationBarTitleDisplayMode(.large)
+        .navigationBarTitleDisplayMode(.inline)
         .modifier(MusicToast())
         .onAppear { music.loadHistory() }
         .task { await load() }
@@ -630,7 +630,7 @@ struct MusicLibraryTab: View {
         }
         .listStyle(.plain)
         .navigationTitle("보관함")
-        .navigationBarTitleDisplayMode(.large)
+        .navigationBarTitleDisplayMode(.inline)
         .modifier(MusicToast())
         .task { await store.loadRecentAdded() }
     }
@@ -665,6 +665,7 @@ struct MusicPlaylistList: View {
         }
         .listStyle(.plain)
         .navigationTitle("플레이리스트")
+        .navigationBarTitleDisplayMode(.inline)
         .modifier(MusicToast())
     }
 }
@@ -850,7 +851,8 @@ struct MusicShelf: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if let t = section.t, !t.isEmpty { MusicShelfTitle(title: t, more: section.more) } else { Color.clear.frame(height: 14) }
+            if let t = section.t, !t.isEmpty { MusicShelfTitle(title: t, more: section.more) }
+            else if !(numbered && section.k == "list") { Color.clear.frame(height: 14) }
             content
         }
     }
@@ -1226,7 +1228,7 @@ struct MusicWebPage: View {
         }
         .background(tint.ignoresSafeArea())
         .navigationTitle(root ? title : (page?.head == nil ? (page?.title ?? title) : ""))
-        .navigationBarTitleDisplayMode(root ? .large : .inline)
+        .navigationBarTitleDisplayMode(.inline)
         .modifier(MusicToast())
         .task { await load() }
     }
