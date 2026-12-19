@@ -178,6 +178,17 @@ struct TransferRow: View {
     }
 }
 
+struct SendTiles: View {
+    @Binding var picking: Bool
+    let link: Link
+    var body: some View {
+        AdaptiveStack(spacing: 12) {
+            ActionTile(title: "파일 보내기", symbol: "square.and.arrow.up") { picking = true }
+            ActionTile(title: "클립보드 보내기", symbol: "doc.on.clipboard") { link.sendPasteboardNow() }
+        }
+    }
+}
+
 struct ActionTile: View {
     let title: String
     let symbol: String
@@ -265,17 +276,33 @@ struct KeepAliveCard: View {
                 } icon: {
                     Image(systemName: pip.active ? "checkmark.circle.fill" : "circle")
                         .foregroundStyle(pip.active ? Color.green : Color.secondary)
+                        .symbolSwap()
                 }
                 .font(.footnote)
             }
             .accessibilityElement(children: .combine)
             Spacer(minLength: 8)
-            Button(pip.active ? "끄기" : "켜기") { pip.start() }
-                .buttonStyle(.bordered)
-                .disabled(!pip.supported)
-                .accessibilityLabel(pip.active ? "뒤에서 켜 두기 끄기" : "뒤에서 켜 두기 켜기")
+            Toggle("뒤에서 켜 두기", isOn: Binding(get: { want ?? pip.active }, set: { on in
+                guard on != pip.active else { want = nil; return }
+                withAnimation(.snappy) { want = on }
+                pip.start()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3) { withAnimation(.snappy) { want = nil } }
+            }))
+            .labelsHidden()
+            .tint(.green)
+            .disabled(!pip.supported)
         }
+        .animation(.snappy, value: pip.active)
+        .onChange(of: pip.active) { _ in withAnimation(.snappy) { want = nil } }
         .homeCard()
+    }
+
+    @State private var want: Bool?
+}
+
+private extension View {
+    @ViewBuilder func symbolSwap() -> some View {
+        if #available(iOS 17.0, *) { self.contentTransition(.symbolEffect(.replace)) } else { self }
     }
 }
 
@@ -318,7 +345,7 @@ struct HelpView: View {
             ("노트북 음악은 어떻게 틀어요?",
              "홈 「노트북 음악 › Apple Music」에서 찾아 누르면 노트북 Apple Music에서 틀어요. 곡 옆 … 에서 「바로 다음에 틀기」도 돼요. 단축어를 만들어 두었으면 Apple Music 앱 공유 › 「노트북에서 틀기」, 시리에게 「노트북에서 틀어줘」로도 틀어요."),
             ("노트북 소리를 여기서 들으려면",
-             "홈 「소리」에서 「듣기」를 고르세요. 노트북·다른 기기와 같은 때 나요. 어긋나게 들리면 「귀로 맞추기」를 펼쳐 맞추세요."),
+             "홈 「소리」에서 「듣기」를 고르세요. 노트북·다른 기기와 같은 때 나요. 어긋나게 들리면 상태 줄 오른쪽 ⓘ(기기 조정)에서 맞추세요."),
             ("여기서 튼 소리를 노트북으로 보내려면",
              "홈 「소리」에서 「보내기」를 고르고, 아래에 뜨는 목록에서 노트북을 고르세요. 이 기기는 조용해지고 노트북·다른 기기에서 나요. 「듣기」와 함께 켤 수는 없어요."),
             ("소리 크기는 어디서 바꿔요?",

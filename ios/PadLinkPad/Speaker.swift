@@ -386,6 +386,7 @@ struct SoundCard: View {
     enum Mode: Hashable { case off, listen, send }
     @ObservedObject var speaker = Speaker.shared
     @AppStorage(Speaker.laptopTrimKey) private var laptopTrim = -25
+    @State private var showAdjust = false
 
     private struct Look { let symbol: String; let color: Color; let title: String; let detail: String; let spinner: Bool }
 
@@ -498,22 +499,41 @@ struct SoundCard: View {
                     Text(l.title).font(.subheadline.weight(.semibold))
                     Text(l.detail).font(.caption).foregroundStyle(.secondary)
                 }
+                .accessibilityElement(children: .combine)
+                Spacer(minLength: 8)
+                Button { showAdjust = true } label: {
+                    Image(systemName: "info.circle").font(.title3).frame(width: 36, height: 36).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).foregroundStyle(.tint)
+                .accessibilityLabel("기기 조정")
             }
-            .accessibilityElement(children: .combine)
-            DisclosureGroup {
-                VStack(alignment: .leading, spacing: 12) {
+        }
+        .sheet(isPresented: $showAdjust) { adjustSheet }
+    }
+
+    @ViewBuilder private var adjustSheet: some View {
+        let sheet = NavStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    Text("소리가 노트북·다른 기기와 안 맞으면 여기서 직접 맞출 수 있어요. 들어 보면서 5ms씩 옮겨 보세요.")
+                        .font(.subheadline).foregroundStyle(.secondary)
                     trimRow("\(output) 맞추기", "늦게 들리면 +, 이르면 −", $speaker.deviceTrim, -300...300)
+                    Divider()
                     trimRow("노트북 스피커 맞추기", "노트북이 늦게 들리면 −, 이르면 +", $laptopTrim, -100...100)
                     if !speaker.detail.isEmpty {
                         Text(speaker.detail).font(.caption2).foregroundStyle(.secondary).textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
-                .padding(.top, 8)
-            } label: {
-                Text("귀로 맞추기").font(.subheadline)
+                .padding(20)
+            }
+            .navigationTitle("기기 조정")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("완료") { showAdjust = false } }
             }
         }
+        if #available(iOS 16.0, *) { sheet.presentationDetents([.medium, .large]) } else { sheet }
     }
 
     private var sendPart: some View {

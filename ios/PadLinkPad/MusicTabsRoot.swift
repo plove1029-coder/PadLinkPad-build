@@ -247,8 +247,18 @@ private struct MusicCloseButton: ViewModifier {
 extension View {
     func musicCloseButton() -> some View { modifier(MusicCloseButton()) }
 
-    @ViewBuilder func musicTabTitle(_ on: Bool = true) -> some View {
-        if on, #available(iOS 17.0, *) { self.toolbarTitleDisplayMode(.inlineLarge) }
+    @ViewBuilder func musicTabTitle(_ on: Bool = true, title: String = "") -> some View {
+        if on, !title.isEmpty, #available(iOS 26.0, *) {
+            self.navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Text(title).font(.largeTitle.weight(.bold)).lineLimit(1).fixedSize()
+                            .accessibilityAddTraits(.isHeader)
+                    }
+                    .sharedBackgroundVisibility(.hidden)
+                    ToolbarItem(placement: .principal) { Color.clear.frame(width: 1, height: 1).accessibilityHidden(true) }
+                }
+        } else if on, #available(iOS 17.0, *) { self.toolbarTitleDisplayMode(.inlineLarge) }
         else { self.navigationBarTitleDisplayMode(.inline) }
     }
 }
@@ -641,7 +651,7 @@ struct MusicHomeTab: View {
             })
         }
         .navigationTitle("홈")
-        .musicTabTitle(!wide)
+        .musicTabTitle(!wide, title: "홈")
         .modifier(MusicToast())
         .onAppear { music.loadHistory() }
         .task { await load() }
@@ -733,7 +743,7 @@ struct MusicLibraryTab: View {
         }
         .listStyle(.plain)
         .navigationTitle("보관함")
-        .musicTabTitle(size != .regular)
+        .musicTabTitle(size != .regular, title: "보관함")
         .modifier(MusicToast())
         .task { await store.loadRecentAdded() }
     }
@@ -1497,7 +1507,7 @@ struct MusicWebPage: View {
             ShareSheet(items: [s.url])
         }
         .navigationTitle(root ? title : (page?.head == nil ? (page?.title ?? title) : ""))
-        .musicTabTitle(root && size != .regular)
+        .musicTabTitle(root && size != .regular, title: title)
         .modifier(MusicToast())
         .task { await load() }
     }

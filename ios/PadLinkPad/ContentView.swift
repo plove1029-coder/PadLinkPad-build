@@ -10,12 +10,22 @@ struct ContentView: View {
     @State private var picking = false
     @State private var screen = false
     @State private var showOnboarding = false
+    @State private var showSend = false
 
     var body: some View {
         NavStack {
             ScrollView {
                 VStack(spacing: 16) {
                     statusHeader
+                        .contentShape(Rectangle())
+                        .onTapGesture { if link.connected { withAnimation(.snappy) { showSend.toggle() } } }
+                        .accessibilityAction(named: showSend ? "보내기 닫기" : "파일·클립보드 보내기") {
+                            if link.connected { withAnimation(.snappy) { showSend.toggle() } }
+                        }
+                    if showSend && link.connected {
+                        SendTiles(picking: $picking, link: link)
+                            .transition(.move(edge: .top).combined(with: .opacity))
+                    }
                     if let p = link.bleProgress { TransferRow(text: p.text, value: p.value) }
                     if link.connected, pip.supported, !pip.active, pip.wanted || !PipKeeper.offByDefault {
                         NoticeRow(symbol: "pip", text: "뒤에서 켜 두기가 꺼져 있어 앱을 닫으면 클립보드가 멈춰요",
@@ -161,14 +171,8 @@ struct ContentView: View {
 
 
     private var actions: some View {
-        VStack(spacing: 12) {
-            ActionTile(title: "노트북 확장 화면", symbol: "display", prominent: true) { screen = true }
-            AdaptiveStack(spacing: 12) {
-                ActionTile(title: "파일 보내기", symbol: "square.and.arrow.up") { picking = true }
-                ActionTile(title: "클립보드 보내기", symbol: "doc.on.clipboard") { link.sendPasteboardNow() }
-            }
-        }
-        .disabled(!link.connected)
+        ActionTile(title: "노트북 확장 화면", symbol: "display", prominent: true) { screen = true }
+            .disabled(!link.connected)
     }
 }
 

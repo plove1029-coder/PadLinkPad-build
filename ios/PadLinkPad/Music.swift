@@ -712,18 +712,10 @@ struct MusicCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 12) {
-                Image(systemName: "music.note").font(.title3).foregroundStyle(.tint).frame(minWidth: 28).accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("노트북 음악").font(.headline)
-                    Text("노트북 Apple Music을 여기서 고르고 틀어요")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            Divider()
             Button { showMusic = true } label: {
                 HStack(spacing: 12) {
-                    Image("AppleMusicWordmark").resizable().scaledToFit().frame(height: 15)
+                    Image("AppleMusicWordmark").resizable().scaledToFit().frame(height: 17)
+                        .padding(.leading, 3)
                         .foregroundStyle(.primary)
                         .accessibilityLabel("Apple Music")
                     Spacer(minLength: 8)
@@ -753,6 +745,7 @@ struct MusicCard: View {
             if !music.note.isEmpty {
                 Text(music.note).font(.caption).foregroundStyle(.secondary)
             }
+            Text("노트북 Apple Music을 여기서 고르고 틀어요").font(.caption).foregroundStyle(.secondary)
         }
         .homeCard()
         .disabled(!enabled)
@@ -769,7 +762,6 @@ struct MusicCard: View {
             Image(systemName: "music.note.list").font(.title3).foregroundStyle(.tint).frame(minWidth: 28).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(music.now == nil ? "노트북에 묻는 중" : "튼 곡이 없어요").font(.subheadline.weight(.semibold))
-                Text("위 「Apple Music」에서 찾아 틀어 보세요").font(.caption).foregroundStyle(.secondary)
             }
         }
         .accessibilityElement(children: .combine)
@@ -2860,7 +2852,7 @@ struct MusicBrowser: View {
         .listStyle(.plain)
         .background(NavigationLink(destination: openDestination, isActive: $opening) { EmptyView() }.hidden())
         .navigationTitle(wide ? "" : "검색")
-        .musicTabTitle(!wide)
+        .musicTabTitle(!wide, title: "검색")
         .onChange(of: query) { q in
             if q.isEmpty { result = nil; problem = ""; if lib { Task { @MainActor in await loadNav() } } }
         }

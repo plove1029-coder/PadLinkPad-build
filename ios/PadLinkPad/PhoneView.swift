@@ -11,6 +11,7 @@ struct PhoneView: View {
     @State private var showOnboarding = false
     @State private var qrHint = false
     @State private var picking = false
+    @State private var showSend = false
 
     private var laptop: Bool { link.laptopKnown || link.connected }
 
@@ -19,6 +20,15 @@ struct PhoneView: View {
             ScrollView {
                 VStack(spacing: 16) {
                     statusHeader
+                        .contentShape(Rectangle())
+                        .onTapGesture { if laptop && link.connected { withAnimation(.snappy) { showSend.toggle() } } }
+                        .accessibilityAction(named: showSend ? "보내기 닫기" : "파일·클립보드 보내기") {
+                            if laptop && link.connected { withAnimation(.snappy) { showSend.toggle() } }
+                        }
+                    if showSend && laptop && link.connected {
+                        SendTiles(picking: $picking, link: link)
+                            .transition(.move(edge: .top).combined(with: .opacity))
+                    }
                     if let p = link.bleProgress { TransferRow(text: p.text, value: p.value) }
                     if laptop {
                         if link.connected, pip.supported, !pip.active, pip.wanted || !PipKeeper.offByDefault {
@@ -29,11 +39,6 @@ struct PhoneView: View {
                             NoticeRow(symbol: "link", text: "마우스 쓸 때 AssistiveTouch가 저절로 안 켜져요",
                                       actionTitle: "다시 연결", busy: link.classicRetrying) { link.retryClassic() }
                         }
-                        AdaptiveStack(spacing: 12) {
-                            ActionTile(title: "파일 보내기", symbol: "square.and.arrow.up") { picking = true }
-                            ActionTile(title: "클립보드 보내기", symbol: "doc.on.clipboard") { link.sendPasteboardNow() }
-                        }
-                        .disabled(!link.connected)
                         MusicCard(enabled: link.connected && link.wifi == .ok)
                         SoundCard()
                         ActivityCard()
