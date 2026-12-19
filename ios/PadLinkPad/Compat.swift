@@ -83,4 +83,16 @@ extension View {
             sensoryFeedback(.impact(flexibility: .soft, intensity: 0.5), trigger: trigger) { _, now in now }
         } else { self }
     }
+
+    @ViewBuilder func glass<S: Shape>(_ shape: S, interactive: Bool = false) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            glassEffect(interactive ? .regular.interactive() : .regular, in: shape)
+        } else {
+            background(.regularMaterial, in: shape)
+        }
+        #else
+        background(.regularMaterial, in: shape)
+        #endif
+    }
 }

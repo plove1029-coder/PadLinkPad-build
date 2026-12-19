@@ -310,7 +310,7 @@ final class Link: NSObject, ObservableObject {
             return
         }
         event("\(me) 클립보드 바뀜: \(types.prefix(6).joined(separator: " "))")
-        if mediaSending { event("\(me) 클립보드 바뀜 — 사진·영상 보내는 중이라 넘김"); return }
+        if mediaSending { recheckAfterMedia = true; event("\(me) 클립보드 바뀜 — 사진·영상 보내는 중이라 다 보낸 뒤 다시 봄"); return }
         if let m = pasteboardMedia() { sendPasteboardMedia(m); return }
         if pb.hasImages { sendPasteboardImage(background: bg); return }
         guard pb.hasStrings else { return }
@@ -374,11 +374,25 @@ final class Link: NSObject, ObservableObject {
     }
 
     private var mediaSending = false
+    private var recheckAfterMedia = false
+    private var mediaIsRecheck = false
+    private var lastMediaList: (list: String, at: Date)?
 
     private func sendPasteboardMedia(_ providers: [NSItemProvider]) {
         mediaSending = true
+        let recheck = mediaIsRecheck
+        mediaIsRecheck = false
         Task {
-            defer { Task { @MainActor in self.mediaSending = false } }
+            defer {
+                Task { @MainActor in
+                    self.mediaSending = false
+                    if self.recheckAfterMedia {
+                        self.recheckAfterMedia = false
+                        self.mediaIsRecheck = true
+                        self.lastChange = -1
+                    }
+                }
+            }
             let bt = await BackgroundTime("사진·영상 보내기")
             let dir = FileManager.default.temporaryDirectory.appendingPathComponent("clip-" + UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: dir) }
@@ -397,10 +411,17 @@ final class Link: NSObject, ObservableObject {
             let total = sizes.reduce(0, +)
             let list = zip(sizes, files).map { "\($0).\($1.pathExtension)" }.joined(separator: ",")
             let what = Self.mediaText(files), kb = total / 1024
+            if recheck, let l = await MainActor.run(body: { self.lastMediaList }), l.list == list, Date().timeIntervalSince(l.at) < 120 {
+                event("\(what): 방금 보낸 묶음과 같아 안 보냄")
+                await bt.end()
+                return
+            }
+            await MainActor.run { self.lastMediaList = (list, Date()) }
+            let t0 = Date()
             event("\(what) 보내기 시작(\(kb)KB, \(Self.appState()))")
             do {
                 try await LanClient.shared.request("PUTM \(total) \(list)", body: .files(files))
-                event("\(self.me) \(what) 보냄(\(kb)KB)")
+                event("\(self.me) \(what) 보냄(\(kb)KB, \(String(format: "%.1f", Date().timeIntervalSince(t0)))초)")
                 activity("\(what) 보냄 (\(kb)KB)")
             } catch {
                 event("\(what) 보내기 실패(\(Self.appState())): \(error.localizedDescription)")
@@ -429,6 +450,8 @@ final class Link: NSObject, ObservableObject {
 
     private var lastImage: (data: Data, at: Date)?
     private var unsentImage: (data: Data, at: Date)?
+    private var imageTask: Task<Void, Never>?
+    private var imageSeq = 0
 
     private func sendImage(_ d: Data, retry: Bool = false) {
         if !retry, let l = lastImage, Date().timeIntervalSince(l.at) < 120, l.data == d {
@@ -437,7 +460,12 @@ final class Link: NSObject, ObservableObject {
         }
         lastImage = (d, Date())
         guard wifiFirst || !bleCarry else { bleSendImage(d); return }
-        Task {
+        if let old = imageTask { old.cancel(); event("새 사진이 와서 보내던 사진은 그만 보냄") }
+        unsentImage = nil
+        imageSeq += 1
+        let seq = imageSeq
+        imageTask = Task {
+            defer { Task { @MainActor in if self.imageSeq == seq { self.imageTask = nil } } }
             let bt = await BackgroundTime("사진 보내기")
             let t0 = Date()
             event("사진 보내기 시작(\(d.count / 1024)KB, \(Self.appState())\(retry ? ", 다시" : ""))")
@@ -447,6 +475,7 @@ final class Link: NSObject, ObservableObject {
                 event("\(self.me) 사진 보냄(\(d.count / 1024)KB, 연결 \(LanClient.shared.lastConnectMs)ms, 전체 \(ms)ms)")
                 activity("사진 보냄 (\(d.count / 1024)KB)")
             } catch {
+                if Task.isCancelled { await bt.end(); return }
                 event("사진 보내기 실패(\(Self.appState())): \(error.localizedDescription)")
                 if await MainActor.run(body: { self.bleCarry && self.bleReady }) {
                     await MainActor.run { self.bleSendImage(d) }

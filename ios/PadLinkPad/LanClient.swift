@@ -98,7 +98,14 @@ final class LanClient {
     func request(_ command: String, body: Body = .none, sink: ((Data) throws -> Void)? = nil) async throws -> Int64 {
         let c = try await connect()
         defer { c.close() }
+        return try await withTaskCancellationHandler {
+            try await requestOn(c, command, body: body, sink: sink)
+        } onCancel: {
+            c.close()
+        }
+    }
 
+    private func requestOn(_ c: Conn, _ command: String, body: Body, sink: ((Data) throws -> Void)?) async throws -> Int64 {
         try await c.send(Data("PL1 \(token) \(command)\n".utf8))
         switch body {
         case .none: break

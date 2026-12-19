@@ -20,6 +20,8 @@ jobs:
           cd ios && xcodegen generate
       - name: build
         run: |
+          X=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
+          if [ -n "$X" ]; then sudo xcode-select -s "$X"; fi
           xcodebuild -version
           xcodebuild \
             -project ios/PadLinkPad.xcodeproj \

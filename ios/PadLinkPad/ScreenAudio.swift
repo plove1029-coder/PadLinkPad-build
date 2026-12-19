@@ -217,6 +217,7 @@ final class ScreenAudio {
             if instant {
                 needUs = want
                 want = max(want, floorUs)
+                if speakerLike && floorUs > 0 { want = floorUs }
                 wantS = speakerLike ? want : (want > wantS ? want : max(want, wantS - 50))
                 want = wantS
             }
