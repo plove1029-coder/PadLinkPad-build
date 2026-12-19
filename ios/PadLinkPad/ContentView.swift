@@ -84,12 +84,11 @@ struct ContentView: View {
     private var look: StatusLook {
         switch link.phase {
         case .connected:
-            let name = link.deviceName.isEmpty ? "노트북" : link.deviceName
             let wifiBad = link.wifi.isBad, bad = wifiBad || !link.hidOk
-            let detail = !link.hidOk ? "설정 › 블루투스에서 노트북을 눌러 연결해 보세요" : wifiBad ? wifiAdvice : name
+            let detail = !link.hidOk ? "설정 › 블루투스에서 노트북을 눌러 연결해 보세요" : wifiBad ? wifiAdvice : ""
             if link.wifi == .checking, link.hidOk {
                 return StatusLook(symbol: "antenna.radiowaves.left.and.right", color: .gray, title: "Wi-Fi를 확인하는 중이에요",
-                                  detail: name, spinner: true, action: nil)
+                                  detail: "", spinner: true, action: nil)
             }
             return StatusLook(symbol: bad ? "exclamationmark.circle.fill" : "checkmark.circle.fill", color: bad ? .orange : .green,
                               title: !link.hidOk ? "키보드·마우스 연결 안 됨" : wifiBad ? "연결됨 · 글만 오가요" : "노트북과 연결됨",
@@ -133,7 +132,9 @@ struct ContentView: View {
         let l = look
         return StatusHeader(symbol: l.symbol, color: l.color, title: l.title, detail: l.detail, spinner: l.spinner,
                             chips: link.phase == .connected ? pathChips + expiryChips : expiryChips,
-                            actionTitle: l.action, action: statusAction)
+                            actionTitle: l.action, action: statusAction,
+                            titleTrailing: link.phase == .connected ? (link.deviceName.isEmpty ? "노트북" : link.deviceName) : "",
+                            chipsInline: link.phase == .connected)
     }
 
     private var pathChips: [StatusChip] {

@@ -98,10 +98,11 @@ struct PhoneView: View {
             let ok = link.wifi == .ok
             StatusHeader(symbol: ok ? "checkmark.circle.fill" : "exclamationmark.circle.fill", color: ok ? .green : .orange,
                          title: ok ? "노트북과 연결됨" : "블루투스로 연결됨",
-                         detail: ok ? (link.deviceName.isEmpty ? "노트북" : link.deviceName)
+                         detail: ok ? ""
                                     : "Wi-Fi로는 노트북에 안 닿아요 · 글만 오가고 사진·파일·스피커로 쓰기는 같은 Wi-Fi에서 돼요",
                          chips: [ok ? StatusChip(tone: .good, text: "Wi-Fi") : StatusChip(tone: .warn, text: "Wi-Fi 안 닿음 · 사진·파일 멈춤")]
-                                + StatusChip.expiry())
+                                + StatusChip.expiry(),
+                         titleTrailing: link.deviceName.isEmpty ? "노트북" : link.deviceName, chipsInline: true)
         } else {
             StatusHeader(symbol: "antenna.radiowaves.left.and.right", color: .gray, title: "노트북 찾는 중",
                          detail: "노트북 PadLink가 켜져 있는지, 같은 Wi-Fi인지 확인해 주세요. 계속 안 되면 QR을 다시 찍어 주세요",

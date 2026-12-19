@@ -721,6 +721,18 @@ struct MusicCard: View {
                 }
             }
             Divider()
+            Button { showMusic = true } label: {
+                HStack(spacing: 12) {
+                    Image("AppleMusicWordmark").resizable().scaledToFit().frame(height: 15)
+                        .foregroundStyle(.primary)
+                        .accessibilityLabel("Apple Music")
+                    Spacer(minLength: 8)
+                    Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary).accessibilityHidden(true)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            Divider()
             if hasTrack {
                 NowPlayingRow(art: 28) { showPlayer = true }
             } else {
@@ -738,18 +750,6 @@ struct MusicCard: View {
                 .buttonStyle(.plain)
                 .accessibilityHint("소리 카드의 「듣기」를 켜요")
             }
-            Divider()
-            Button { showMusic = true } label: {
-                HStack(spacing: 12) {
-                    Image("AppleMusicWordmark").resizable().scaledToFit().frame(height: 15)
-                        .foregroundStyle(.primary)
-                        .accessibilityLabel("Apple Music")
-                    Spacer(minLength: 8)
-                    Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary).accessibilityHidden(true)
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
             if !music.note.isEmpty {
                 Text(music.note).font(.caption).foregroundStyle(.secondary)
             }
@@ -769,7 +769,7 @@ struct MusicCard: View {
             Image(systemName: "music.note.list").font(.title3).foregroundStyle(.tint).frame(minWidth: 28).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(music.now == nil ? "노트북에 묻는 중" : "튼 곡이 없어요").font(.subheadline.weight(.semibold))
-                Text("아래 「Apple Music」에서 찾아 틀어 보세요").font(.caption).foregroundStyle(.secondary)
+                Text("위 「Apple Music」에서 찾아 틀어 보세요").font(.caption).foregroundStyle(.secondary)
             }
         }
         .accessibilityElement(children: .combine)
@@ -2260,8 +2260,9 @@ struct MusicRow: View {
         .accessibilityElement(children: .combine)
     }
 
-    static var popDot: some View {
-        Circle().fill(Color.secondary).frame(width: 6, height: 6).offset(x: -11.7).accessibilityHidden(true)
+    static var popDot: some View { popDot(.secondary) }
+    static func popDot(_ color: Color) -> some View {
+        Circle().fill(color).frame(width: 5.7, height: 5.7).offset(x: -11.2).accessibilityHidden(true)
     }
 
     static var explicitBadge: some View { badge(11.3) }
@@ -2495,12 +2496,9 @@ struct MusicToast: ViewModifier {
     private var state: String { music.now?.state ?? "none" }
     private var hasTrack: Bool { state == "playing" || state == "paused" || music.loadingPlay }
 
-    @Environment(\.horizontalSizeClass) private var size
-
     func body(content: Content) -> some View {
         content.safeAreaInset(edge: .bottom) {
-            if hasTrack && size == .regular { PadMiniPlayer { MusicPlayer.startPane = $0; showPlayer = true }.padding(.bottom, 3.5) }
-            else if hasTrack && !accessory { miniBar.padding(.bottom, 8) }
+            if hasTrack && !accessory { miniBar.padding(.bottom, 8) }
         }
         .overlay(alignment: .bottom) {
             QueueToastView().padding(.bottom, 157).ignoresSafeArea(edges: .bottom)
@@ -2565,78 +2563,6 @@ struct QueueToastView: View {
             shown = t
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { if shown == t { shown = nil } }
         }
-    }
-}
-
-struct PadMiniPlayer: View {
-    let open: (String?) -> Void
-    @ObservedObject private var music = LaptopMusic.shared
-
-    private var playing: Bool { music.now?.state == "playing" }
-
-    private func key(_ symbol: String, _ label: String, size: CGFloat, weight: Font.Weight = .regular,
-                     dim: Bool = false, width: CGFloat, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol).font(.system(size: size, weight: weight))
-                .foregroundColor(dim ? Color.white.opacity(0.4) : .white)
-                .frame(width: width, height: 58).contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
-    }
-
-    var body: some View {
-        HStack(spacing: 0) {
-            key("shuffle", "임의 재생", size: 17, dim: !music.shuffle, width: 36) { music.toggleShuffle() }
-                .accessibilityValue(music.shuffle ? "켬" : "끔")
-            key("backward.fill", "이전 곡", size: 24, weight: .semibold, width: 52) { music.key("prev") }
-            key(playing ? "pause.fill" : "play.fill", playing ? "일시정지" : "재생", size: 40, width: 40) { music.key("toggle") }
-            key("forward.fill", "다음 곡", size: 24, weight: .semibold, width: 46) { music.key("next") }
-            key(music.repeatMode == "one" ? "repeat.1" : "repeat", "반복", size: 17, dim: music.repeatMode == "off", width: 42) { music.cycleRepeat() }
-            HStack(spacing: 9) {
-                ZStack {
-                    Color.white.opacity(0.1)
-                    if let img = music.art, !music.loadingPlay { Image(uiImage: img).resizable().scaledToFill() }
-                }
-                .frame(width: 46, height: 46)
-                .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(Color.white.opacity(0.15), lineWidth: 0.5))
-                .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 1) {
-                    if music.loadingPlay {
-                        Text("로드 중…").font(.subheadline).lineLimit(1)
-                    } else {
-                        MarqueeText(text: music.now?.title ?? "", font: .subheadline)
-                        Text(music.now?.artistName ?? "").font(.subheadline).foregroundColor(Color.white.opacity(0.6)).lineLimit(1)
-                    }
-                }
-                Spacer(minLength: 8)
-            }
-            .padding(.leading, 7)
-            .contentShape(Rectangle())
-            .onTapGesture { open(nil) }
-            .accessibilityElement(children: .combine)
-            .accessibilityAddTraits(.isButton)
-            .accessibilityHint("크게 열어요")
-            key("ellipsis", "더 보기", size: 22, weight: .semibold, width: 48) { open(nil) }
-            key("quote.bubble", "가사", size: 22, weight: .semibold, width: 48) { open("lyrics") }
-            key("list.bullet", "재생 대기", size: 22, weight: .semibold, width: 48) { open("queue") }
-        }
-        .foregroundColor(.white)
-        .frame(height: 58)
-        .background {
-            ZStack {
-                Rectangle().fill(.ultraThinMaterial)
-                Color.white.opacity(0.13)
-            }
-            .clipShape(Capsule())
-        }
-        .overlay(Capsule().strokeBorder(LinearGradient(colors: [Color.white.opacity(0.3), Color.white.opacity(0.06)],
-                                                       startPoint: .top, endPoint: .bottom), lineWidth: 1))
-        .shadow(color: .black.opacity(0.25), radius: 12, y: 4)
-        .environment(\.colorScheme, .dark)
-        .frame(maxWidth: 660)
-        .padding(.horizontal, 20)
     }
 }
 
@@ -2712,7 +2638,7 @@ struct MusicBrowser: View {
         }
         .font(.body)
         .padding(.horizontal, 14)
-        .frame(height: wide ? 44 : 40)
+        .frame(height: wide ? 44 : 38)
         .glass(Capsule())
     }
 
@@ -2934,7 +2860,7 @@ struct MusicBrowser: View {
         .listStyle(.plain)
         .background(NavigationLink(destination: openDestination, isActive: $opening) { EmptyView() }.hidden())
         .navigationTitle(wide ? "" : "검색")
-        .navigationBarTitleDisplayMode(.inline)
+        .musicTabTitle(!wide)
         .onChange(of: query) { q in
             if q.isEmpty { result = nil; problem = ""; if lib { Task { @MainActor in await loadNav() } } }
         }

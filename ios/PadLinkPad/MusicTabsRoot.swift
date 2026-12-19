@@ -144,6 +144,13 @@ enum MusicWeb {
     }
 
     static func opens(_ k: String) -> Bool { ["album", "playlist", "artist", "curator", "room", "other"].contains(k) }
+
+    static func albumURL(_ song: String) -> String? {
+        guard var c = URLComponents(string: song), c.path.contains("/album/"),
+              c.queryItems?.contains(where: { $0.name == "i" }) == true else { return nil }
+        c.query = nil
+        return c.string
+    }
 }
 
 @MainActor final class MusicWebStore: ObservableObject {
@@ -239,6 +246,11 @@ private struct MusicCloseButton: ViewModifier {
 
 extension View {
     func musicCloseButton() -> some View { modifier(MusicCloseButton()) }
+
+    @ViewBuilder func musicTabTitle(_ on: Bool = true) -> some View {
+        if on, #available(iOS 17.0, *) { self.toolbarTitleDisplayMode(.inlineLarge) }
+        else { self.navigationBarTitleDisplayMode(.inline) }
+    }
 }
 
 struct MusicStack<C: View>: View {
@@ -431,10 +443,9 @@ private struct MusicTabsModern: View {
 
 private struct MusicAccessoryMod: ViewModifier {
     let open: (String?) -> Void
-    @Environment(\.horizontalSizeClass) private var size
     @ViewBuilder func body(content: Content) -> some View {
         #if compiler(>=6.2)
-        if #available(iOS 26.0, *), size != .regular {
+        if #available(iOS 26.0, *) {
             content
                 .tabViewBottomAccessory { MusicAccessoryBar(open: open) }
                 .tabBarMinimizeBehavior(.onScrollDown)
@@ -454,12 +465,80 @@ private struct MusicAccessoryBar: View {
     let open: (String?) -> Void
     @ObservedObject private var music = LaptopMusic.shared
     @Environment(\.tabViewBottomAccessoryPlacement) private var placement
+    @Environment(\.horizontalSizeClass) private var size
 
     private var state: String { music.now?.state ?? "none" }
     private var hasTrack: Bool { state == "playing" || state == "paused" || music.loadingPlay }
     private var playing: Bool { state == "playing" }
 
-    var body: some View { phone }
+    var body: some View {
+        if size == .regular && placement != .inline { pad.frame(height: 58) } else { phone }
+    }
+
+    private func idleRow(art: CGFloat) -> some View {
+        HStack(spacing: 12) {
+            RoundedRectangle(cornerRadius: art * 0.16, style: .continuous).fill(Color.secondary.opacity(0.15))
+                .overlay(Image(systemName: "music.note").foregroundStyle(.secondary))
+                .frame(width: art, height: art)
+                .accessibilityHidden(true)
+            Text("재생 중 아님").font(.subheadline).foregroundStyle(.secondary)
+            Spacer(minLength: 0)
+        }
+    }
+
+    private func key(_ symbol: String, _ label: String, size: Font = .body, on: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(size).foregroundStyle(on ? Color.accentColor : Color.primary)
+                .frame(width: 40, height: 40).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+    }
+
+    private var pad: some View {
+        HStack(spacing: 4) {
+            key("shuffle", "임의 재생", on: music.shuffle) { music.toggleShuffle() }
+            key("backward.fill", "이전 곡", size: .title3) { music.key("prev") }
+            key(playing ? "pause.fill" : "play.fill", playing ? "일시정지" : "재생", size: .title2) { music.key("toggle") }
+            key("forward.fill", "다음 곡", size: .title3) { music.key("next") }
+            key(music.repeatMode == "one" ? "repeat.1" : "repeat", "반복", on: music.repeatMode != "off") { music.cycleRepeat() }
+            Group {
+                if hasTrack {
+                    HStack(spacing: 10) {
+                        ZStack {
+                            Color.secondary.opacity(0.15)
+                            if let img = music.art, !music.loadingPlay { Image(uiImage: img).resizable().scaledToFill() }
+                        }
+                        .frame(width: 36, height: 36)
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 1) {
+                            if music.loadingPlay {
+                                Text("로드 중…").font(.subheadline).lineLimit(1)
+                            } else {
+                                MarqueeText(text: music.now?.title ?? "", font: .subheadline)
+                                Text(music.now?.artistName ?? "").font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .contentShape(Rectangle())
+                    .onTapGesture { open(nil) }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityHint("크게 열어요")
+                } else {
+                    idleRow(art: 36)
+                }
+            }
+            .padding(.leading, 12)
+            .frame(maxWidth: .infinity)
+            key("ellipsis", "더 보기") { open(nil) }
+            key("quote.bubble", "가사") { open("lyrics") }
+            key("list.bullet", "재생 대기") { open("queue") }
+        }
+        .padding(.horizontal, 10)
+    }
 
     private var inline: Bool { placement == .inline }
 
@@ -562,7 +641,7 @@ struct MusicHomeTab: View {
             })
         }
         .navigationTitle("홈")
-        .navigationBarTitleDisplayMode(.inline)
+        .musicTabTitle(!wide)
         .modifier(MusicToast())
         .onAppear { music.loadHistory() }
         .task { await load() }
@@ -616,10 +695,11 @@ struct MusicLibraryTab: View {
     @ObservedObject private var store = MusicWebStore.shared
     @State private var target: LaptopMusic.Item?
     @State private var go = false
+    @Environment(\.horizontalSizeClass) private var size
 
     private func row(_ t: String, _ symbol: String) -> some View {
-        HStack(spacing: 20) {
-            Image(systemName: symbol).font(.title2).foregroundStyle(.primary).frame(width: 30).accessibilityHidden(true)
+        HStack(spacing: 16.3) {
+            Image(systemName: symbol).font(.title2).foregroundStyle(.primary).frame(width: 22).accessibilityHidden(true)
             Text(t).font(.body)
         }
         .frame(minHeight: 40)
@@ -635,7 +715,7 @@ struct MusicLibraryTab: View {
             }
             if let p = store.recentAdded, let items = p.items, !items.isEmpty {
                 Section {
-                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 16), GridItem(.flexible(), spacing: 16)], spacing: 20) {
+                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 12.3), GridItem(.flexible(), spacing: 12.3)], spacing: 20) {
                         ForEach(items) { it in
                             Button { target = it; go = true } label: {
                                 MusicGridCell(title: it.t, sub: it.s, explicit: it.e == true, art: it.a)
@@ -653,7 +733,7 @@ struct MusicLibraryTab: View {
         }
         .listStyle(.plain)
         .navigationTitle("보관함")
-        .navigationBarTitleDisplayMode(.inline)
+        .musicTabTitle(size != .regular)
         .modifier(MusicToast())
         .task { await store.loadRecentAdded() }
     }
@@ -696,8 +776,8 @@ struct MusicPlaylistList: View {
 
 enum MusicMetrics {
     static func lead(_ wide: Bool) -> CGFloat { MusicRowInsets.lead(wide) }
-    static func card(_ wide: Bool) -> CGFloat { wide ? 189 : 139 }
-    static func gap(_ wide: Bool) -> CGFloat { wide ? 20 : 12 }
+    static func card(_ wide: Bool) -> CGFloat { wide ? 189 : 139.33 }
+    static func gap(_ wide: Bool) -> CGFloat { wide ? 20 : 12.33 }
     static func column(_ wide: Bool, _ width: CGFloat) -> CGFloat {
         wide ? max(280, (width - lead(true) * 2 - gap(true) * 2) / 3 - 20) : (width - 40) * 0.83
     }
@@ -923,12 +1003,20 @@ struct MusicCredits: View {
 
 struct MusicWebMenu: View {
     let item: MusicWeb.Item
+    var inAlbum = false
     var body: some View {
         if let u = item.u {
             let music = LaptopMusic.shared
             if ["song", "album", "playlist"].contains(item.k) {
                 Button { music.playLink(u, how: "next") } label: { Label("바로 다음에 재생", systemImage: "text.line.first.and.arrowtriangle.forward") }
                 Button { music.playLink(u, how: "last") } label: { QueueLastLabel() }
+            }
+            if item.k == "song", !inAlbum, let a = MusicWeb.albumURL(u) {
+                Section {
+                    Button { music.goRequest = LaptopMusic.GoRequest(url: a, title: "", song: item.title) } label: {
+                        Label("앨범으로 이동", systemImage: "square.stack")
+                    }
+                }
             }
         }
     }
@@ -1031,7 +1119,7 @@ struct MusicShelf: View {
     ]
 
     private func poster(_ it: MusicWeb.Item, _ i: Int) -> some View {
-        let w: CGFloat = wide ? 225 : min(225, (width - 40) * 0.66)
+        let w: CGFloat = wide ? 225 : min(215, (width - 40) * 0.614)
         let h = w / 0.75
         let pair = Self.posterColors[i % Self.posterColors.count]
         return MusicWebTap(item: it) {
@@ -1090,10 +1178,10 @@ struct MusicShelf: View {
     }
 
     private func trackRow(_ it: MusicWeb.Item, last: Bool) -> some View {
-        let art: CGFloat = wide ? 46 : 42
+        let art: CGFloat = wide ? 46 : 41
         return HStack(spacing: 0) {
             MusicWebTap(item: it) {
-                HStack(spacing: 12) {
+                HStack(spacing: wide ? 12 : 12.7) {
                     MusicWebArt(item: it, w: art, h: art)
                         .frame(width: art, height: art)
                         .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
@@ -1113,9 +1201,9 @@ struct MusicShelf: View {
                 .tint(.primary)
                 .accessibilityLabel("\(it.title) 더 보기")
         }
-        .frame(height: art + 10)
+        .frame(height: wide ? art + 10 : 49.33)
         .overlay(alignment: .bottom) {
-            if !last { Divider().padding(.leading, art + 12) }
+            if !last { Divider().padding(.leading, art + (wide ? 12 : 12.7)) }
         }
     }
 
@@ -1149,7 +1237,7 @@ struct MusicShelf: View {
         if wide {
             MusicHScroll { ForEach(Array(items.enumerated()), id: \.offset) { _, it in tile(it).frame(width: 199, height: 199) } }
         } else {
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 3), spacing: 12) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12.33), count: 3), spacing: 12.33) {
                 ForEach(Array(items.enumerated()), id: \.offset) { _, it in tile(it).aspectRatio(1, contentMode: .fit) }
             }
             .padding(.horizontal, lead)
@@ -1200,7 +1288,7 @@ struct MusicWebList: View {
                 let hasSub = !it.sub.isEmpty && !(numbered && it.sub == albumArtist)
                 let lit = litAt == i
                 let shift = phoneAlbum && hasSub
-                HStack(spacing: 0) {
+                HStack(alignment: phoneAlbum ? .firstTextBaseline : .center, spacing: 0) {
                     MusicWebTap(item: it) {
                         HStack(alignment: phoneAlbum ? .firstTextBaseline : .center, spacing: numbered ? 10 : 12) {
                             if numbered {
@@ -1209,7 +1297,7 @@ struct MusicWebList: View {
                                     .opacity(cur == i ? 0 : 1)
                                     .frame(width: 18)
                                     .overlay { if cur == i { NowBars(moving: music.now?.state == "playing") } }
-                                    .overlay(alignment: .leading) { if it.pop == true && cur != i { MusicRow.popDot } }
+                                    .overlay(alignment: .leading) { if it.pop == true && cur != i { MusicRow.popDot(base == nil ? .secondary : gray(128, lit)) } }
                             } else {
                                 MusicWebArt(item: it, w: 48, h: 48).frame(width: 48, height: 48)
                                     .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
@@ -1217,7 +1305,7 @@ struct MusicWebList: View {
                             }
                             VStack(alignment: .leading, spacing: phoneAlbum ? 2.7 : 2) {
                                 HStack(spacing: phoneAlbum ? 4.3 : 6) {
-                                    Text(it.title).font(.callout).lineLimit(1)
+                                    Text(it.title).font(.callout).lineLimit(phoneAlbum ? 2 : 1)
                                     if it.e == true { MusicRow.badge(numbered ? 10.3 : 11.3) }
                                 }
                                 if hasSub {
@@ -1228,15 +1316,18 @@ struct MusicWebList: View {
                             if let d = it.dur, wide { Text(d).font(.subheadline).foregroundColor(.secondary) }
                         }
                         .padding(.top, shift ? 4 : 0)
-                        .frame(minHeight: numbered ? (hasSub ? 57.3 : 44) : 56)
+                        .padding(.vertical, phoneAlbum && !hasSub ? 7.3 : 0)
+                        .frame(minHeight: numbered ? (hasSub ? 57.3 : phoneAlbum ? 49.3 : 44) : 56)
                         .contentShape(Rectangle())
                     }
-                    Menu { MusicWebMenu(item: it) } label: {
-                        Image(systemName: "ellipsis").font(.body.weight(.semibold)).foregroundColor(base.map { MusicWeb.lift($0, 141 + (lit ? 22 : 0)) } ?? .primary)
-                            .frame(width: 44, height: 40).contentShape(Rectangle())
+                    Menu { MusicWebMenu(item: it, inAlbum: numbered) } label: {
+                        Group {
+                            if phoneAlbum { Text(Image(systemName: "ellipsis")) } else { Image(systemName: "ellipsis") }
+                        }
+                        .font(.body.weight(.semibold)).foregroundColor(base.map { MusicWeb.lift($0, 141 + (lit ? 22 : 0)) } ?? .primary)
+                        .frame(width: 44, height: 40).contentShape(Rectangle())
                     }
                     .tint(.primary)
-                    .offset(y: shift ? -6.8 : 0)
                 }
                 .background {
                     if lit {
@@ -1269,8 +1360,8 @@ struct MusicBrickGrid: View {
 
     var body: some View {
         let wide = size == .regular
-        let cols = wide ? [GridItem(.adaptive(minimum: 220), spacing: 20)] : [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
-        LazyVGrid(columns: cols, spacing: wide ? 20 : 12) {
+        let cols = wide ? [GridItem(.adaptive(minimum: 220), spacing: 20)] : [GridItem(.flexible(), spacing: 12.33), GridItem(.flexible(), spacing: 12.33)]
+        LazyVGrid(columns: cols, spacing: wide ? 20 : 12.33) {
             ForEach(Array(items.enumerated()), id: \.offset) { _, it in
                 Button { target = it; go = it.u != nil } label: {
                     (MusicWeb.color(it.c) ?? Color(.tertiarySystemFill))
@@ -1406,7 +1497,7 @@ struct MusicWebPage: View {
             ShareSheet(items: [s.url])
         }
         .navigationTitle(root ? title : (page?.head == nil ? (page?.title ?? title) : ""))
-        .navigationBarTitleDisplayMode(.inline)
+        .musicTabTitle(root && size != .regular)
         .modifier(MusicToast())
         .task { await load() }
     }

@@ -79,7 +79,20 @@ struct StatusHeader: View {
     var chips: [StatusChip] = []
     var actionTitle: String?
     var action: () -> Void = {}
+    var titleTrailing = ""
+    var chipsInline = false
     @ScaledMetric(relativeTo: .title) private var iconSize: CGFloat = 36
+
+    @ViewBuilder private var chipRows: some View {
+        if #available(iOS 16, *) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6) { ForEach(chips.indices, id: \.self) { chips[$0] } }
+                VStack(alignment: .leading, spacing: 6) { ForEach(chips.indices, id: \.self) { chips[$0] } }
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 6) { ForEach(chips.indices, id: \.self) { chips[$0] } }
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -91,25 +104,25 @@ struct StatusHeader: View {
                         .frame(minWidth: iconSize * 4 / 3)
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 3) {
-                        HStack(spacing: 8) {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
                             Text(title).font(.title3.weight(.bold))
+                            if !titleTrailing.isEmpty {
+                                Text(titleTrailing).font(.callout.weight(.medium)).foregroundStyle(.secondary)
+                                    .lineLimit(1).truncationMode(.tail)
+                            }
                             if spinner { ProgressView() }
                         }
                         if !detail.isEmpty {
                             Text(detail).font(.subheadline).foregroundStyle(.secondary)
                         }
+                        if chipsInline && !chips.isEmpty {
+                            chipRows.padding(.top, 4)
+                        }
                     }
                     Spacer(minLength: 0)
                 }
-                if !chips.isEmpty {
-                    if #available(iOS 16, *) {
-                        ViewThatFits(in: .horizontal) {
-                            HStack(spacing: 6) { ForEach(chips.indices, id: \.self) { chips[$0] } }
-                            VStack(alignment: .leading, spacing: 6) { ForEach(chips.indices, id: \.self) { chips[$0] } }
-                        }
-                    } else {
-                        VStack(alignment: .leading, spacing: 6) { ForEach(chips.indices, id: \.self) { chips[$0] } }
-                    }
+                if !chipsInline && !chips.isEmpty {
+                    chipRows
                 }
             }
             .accessibilityElement(children: .combine)
