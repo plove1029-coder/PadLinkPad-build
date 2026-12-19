@@ -84,6 +84,18 @@ extension View {
         } else { self }
     }
 
+    @ViewBuilder func separatorFromHere() -> some View {
+        if #available(iOS 16.0, *) { alignmentGuide(.listRowSeparatorLeading) { $0[.leading] } } else { self }
+    }
+
+    @ViewBuilder func separatorEnd(inset: CGFloat) -> some View {
+        if #available(iOS 16.0, *) { alignmentGuide(.listRowSeparatorTrailing) { $0[.trailing] - inset } } else { self }
+    }
+
+    @ViewBuilder func hideListBackground(_ on: Bool) -> some View {
+        if #available(iOS 16.0, *) { scrollContentBackground(on ? .hidden : .automatic) } else { self }
+    }
+
     @ViewBuilder func glass<S: Shape>(_ shape: S, interactive: Bool = false) -> some View {
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) {

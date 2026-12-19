@@ -21,11 +21,12 @@ final class LaptopMusic: ObservableObject {
         var fresh: Bool?
         var srv: Double?
         var artistName: String { (artist ?? "").components(separatedBy: " — ").first ?? "" }
+        var albumName: String { (artist ?? "").components(separatedBy: " — ").dropFirst().first ?? "" }
     }
     struct Item: Decodable, Identifiable, Hashable {
         let i: Int
         let t: String
-        let s: String
+        var s: String
         let k: String
         let d: String?
         var a: String?
@@ -56,6 +57,7 @@ final class LaptopMusic: ObservableObject {
         let ok: Bool
         let cover: String?
         let items: [Row]?
+        let url: String?
     }
     struct NavItem: Decodable, Hashable {
         let t: String
@@ -599,6 +601,19 @@ final class LaptopMusic: ObservableObject {
 
     func homePlay(_ key: String) {
         request("HOMEPLAY \(key)", loading: true, fail: "재생할 수 없음")
+    }
+
+    struct AddReply: Decodable { let ok: Bool; let added: Bool?; let note: String? }
+
+    func addToLibrary(ctx: String) async -> Bool {
+        do {
+            let r = try await call("ADDLIB \(ctx)", AddReply.self)
+            if !r.ok { await MainActor.run { failure = r.note ?? "보관함에 추가할 수 없음" } }
+            return r.ok && r.added == true
+        } catch {
+            await MainActor.run { failure = "노트북에 닿지 않아요" }
+            return false
+        }
     }
 
     private func request(_ cmd: String, loading: Bool, fail: String) {
@@ -1678,6 +1693,10 @@ struct MusicPlayer: View {
     @State private var actBusy: String?
     @State private var actNote = ""
     @State private var shareURL: URL?
+    @State private var goPage: GoPage?
+    @State private var lyricShare = false
+
+    struct GoPage: Identifiable { let url: String; let title: String; var id: String { url } }
 
     private var titleActions: some View {
         let fav = music.favorite
@@ -1700,6 +1719,19 @@ struct MusicPlayer: View {
                     Button { act("link") } label: { Label("공유", systemImage: "square.and.arrow.up") }
                 }
                 Button { act("station") } label: { Label("스테이션 생성", systemImage: "dot.radiowaves.left.and.right") }
+                if let album = music.now?.albumName, !album.isEmpty {
+                    Button { act("album") } label: {
+                        Label { Text("앨범으로 이동"); Text(album) } icon: { Image(systemName: "square.stack") }
+                    }
+                }
+                if let who = music.now?.artistName, !who.isEmpty {
+                    Button { act("artist") } label: {
+                        Label { Text("아티스트로 이동"); Text(who) } icon: { Image(systemName: "music.mic") }
+                    }
+                }
+                if !music.lyrics.isEmpty {
+                    Button { lyricShare = true } label: { Label("가사 공유", systemImage: "quote.bubble") }
+                }
                 Button { act("less") } label: { Label("제안 줄이기", systemImage: "hand.thumbsdown") }
             } label: {
                 ZStack {
@@ -1723,6 +1755,11 @@ struct MusicPlayer: View {
         .sheet(item: Binding(get: { shareURL.map { ShareItem(url: $0) } }, set: { if $0 == nil { shareURL = nil } })) { s in
             ShareSheet(items: [s.url])
         }
+        .sheet(item: $goPage) { g in
+            MusicStack { MusicWebPage(url: g.url, title: g.title) }
+                .environment(\.musicClose, { goPage = nil })
+        }
+        .sheet(isPresented: $lyricShare) { LyricSharePicker() }
     }
 
     private func act(_ what: String) {
@@ -1732,6 +1769,10 @@ struct MusicPlayer: View {
             await MainActor.run {
                 actBusy = nil
                 if what == "link", let s = r?.link, let u = URL(string: s) { shareURL = u; return }
+                if what == "album" || what == "artist", r?.ok == true, let s = r?.link {
+                    goPage = GoPage(url: s, title: what == "album" ? (music.now?.albumName ?? "") : (music.now?.artistName ?? ""))
+                    return
+                }
                 let note = r?.ok == true ? (r?.note ?? "") : (r?.note ?? "노트북에 닿지 않아요")
                 withAnimation { actNote = note }
                 if !note.isEmpty { DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { withAnimation { if actNote == note { actNote = "" } } } }
@@ -2071,12 +2112,15 @@ struct MusicRow: View {
 
     static let art: CGFloat = 56
 
+    @Environment(\.horizontalSizeClass) private var sizeClass
+
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: numbered ? 10 : 12) {
             Group {
                 if numbered {
-                    Text(item.n.map(String.init) ?? "").font(.body.monospacedDigit()).foregroundStyle(.secondary)
-                        .frame(minWidth: 28)
+                    Text(item.n.map(String.init) ?? "").font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+                        .lineLimit(1).fixedSize()
+                        .frame(width: 18)
                 } else {
                     let cover = ZStack {
                         Color(.tertiarySystemFill)
@@ -2098,26 +2142,29 @@ struct MusicRow: View {
             .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
-                    Text(item.t).font(.subheadline).lineLimit(1)
-                    if item.e == true { Self.explicitBadge }
+                    Text(item.t).font(numbered ? .callout : .subheadline).lineLimit(1)
+                    if item.e == true { Self.badge(numbered ? 10.3 : 11.3) }
                 }
                 if !item.s.isEmpty {
                     Text(item.s).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
                 }
             }
+            .separatorFromHere()
             Spacer(minLength: 8)
-            if let d = item.d, !d.isEmpty {
+            if let d = item.d, !d.isEmpty, !(numbered && sizeClass != .regular) {
                 Text(d).font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
             }
         }
         .accessibilityElement(children: .combine)
     }
 
-    static var explicitBadge: some View {
+    static var explicitBadge: some View { badge(11.3) }
+
+    static func badge(_ d: CGFloat) -> some View {
         Text("19")
-            .font(.system(size: 7.5, weight: .bold))
+            .font(.system(size: d * 0.58, weight: .bold))
             .foregroundStyle(Color(.systemBackground))
-            .frame(width: 13, height: 13)
+            .frame(width: d, height: d)
             .background(Circle().fill(Color.secondary))
             .fixedSize()
             .accessibilityLabel("청소년 이용불가")
@@ -2129,7 +2176,7 @@ struct MusicRowInsets: ViewModifier {
     @Environment(\.horizontalSizeClass) private var size
 
     static func lead(_ wide: Bool) -> CGFloat { wide ? 34 : 20 }
-    static func trail(_ wide: Bool) -> CGFloat { wide ? 26 : 12 }
+    static func trail(_ wide: Bool) -> CGFloat { wide ? 26 : 10 }
 
     func body(content: Content) -> some View {
         let wide = size == .regular
@@ -2138,9 +2185,10 @@ struct MusicRowInsets: ViewModifier {
 }
 
 struct MusicTrailing {
-    static var dots: some View {
-        Image(systemName: "ellipsis").font(.body.weight(.bold)).foregroundColor(.primary)
-            .frame(width: 44, height: 44).contentShape(Rectangle())
+    static var dots: some View { dotsBox(height: 44) }
+    static func dotsBox(height: CGFloat) -> some View {
+        Image(systemName: "ellipsis").font(.body.weight(.semibold)).foregroundColor(.primary)
+            .frame(width: 44, height: height).contentShape(Rectangle())
     }
     static var chevron: some View {
         Image(systemName: "chevron.right").font(.system(size: 17, weight: .regular)).foregroundColor(.secondary)
@@ -2173,7 +2221,10 @@ struct MusicItems: View {
     let items: [LaptopMusic.Item]
     var numbered = false
     var onPick: ((LaptopMusic.Item) -> Void)? = nil
+    var rowBackground: Color? = nil
+    var hideLastLine = false
     @ObservedObject var music = LaptopMusic.shared
+    @Environment(\.horizontalSizeClass) private var sizeClass
 
     private func act(_ item: LaptopMusic.Item, _ how: LaptopMusic.PlayHow) {
         onPick?(item)
@@ -2189,12 +2240,15 @@ struct MusicItems: View {
                     }
                         .buttonStyle(.plain)
                         .accessibilityHint("노트북에서 재생해요")
-                    Menu { queueButtons(item) } label: { MusicTrailing.dots }
+                    Menu { queueButtons(item) } label: { MusicTrailing.dotsBox(height: numbered ? 40 : 44) }
                     .buttonStyle(.borderless)
                     .tint(.primary)
                     .accessibilityLabel("\(item.t) 더 보기")
                 }
+                    .separatorEnd(inset: numbered && sizeClass != .regular ? 10 : 0)
                     .modifier(MusicRowInsets(vertical: numbered && item.n != nil ? 8 : 10))
+                    .listRowBackground(rowBackground)
+                    .listRowSeparator(hideLastLine && item.id == items.last?.id ? .hidden : .automatic, edges: .bottom)
                     .swipeActions(edge: .trailing) {
                         Button { act(item,.last) } label: { Label("이 다음에 재생", systemImage: "text.line.last.and.arrowtriangle.forward") }
                             .tint(.orange)
@@ -2725,8 +2779,32 @@ struct MusicPageView: View {
     @State private var rowArt: [Int: String] = [:]
     @State private var gridTarget: LaptopMusic.Item?
     @State private var gridGo = false
+    @State private var web: MusicWeb.Page?
+    @State private var webURL: String?
+    @State private var shareURL: URL?
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.colorScheme) private var scheme
     private var wide: Bool { sizeClass == .regular }
+
+    private var deep: Color? { scheme == .dark && !wide ? MusicWeb.deep(web?.head?.c) : nil }
+    private var deepTop: Color? { scheme == .dark && !wide ? MusicWeb.deepTop(web?.head?.c) : nil }
+    private var related: [MusicWeb.Section] { (web?.sections ?? []).filter { $0.k != "list" && !$0.items.isEmpty } }
+    private var shownItems: [LaptopMusic.Item] {
+        guard page?.head?.k == "album", let list = web?.sections?.first(where: { $0.k == "list" }) else { return items }
+        var subs: [Int: String] = [:]
+        for (i, w) in list.items.enumerated() { subs[w.n ?? i + 1] = w.sub }
+        let albumArtist = web?.head?.s ?? ""
+        return items.map { x in
+            guard let n = x.n, let w = subs[n] else { return x }
+            var y = x
+            y.s = w == albumArtist ? "" : w
+            return y
+        }
+    }
+
+    private var footer: [String] {
+        page?.head?.k == "album" ? MusicWeb.footer(web?.head?.f, durations: end ? items.map { $0.d } : []) : []
+    }
 
     private var gridMode: Bool {
         page?.head == nil && !items.isEmpty
@@ -2770,7 +2848,8 @@ struct MusicPageView: View {
                     .listRowInsets(EdgeInsets(top: 8, leading: MusicRowInsets.lead(wide), bottom: 8, trailing: MusicRowInsets.lead(wide)))
                     .background(NavigationLink(destination: gridDestination, isActive: $gridGo) { EmptyView() }.hidden())
                 } else {
-                    MusicItems(ctx: page?.ctx ?? "", items: items, numbered: page?.head?.k == "album")
+                    MusicItems(ctx: page?.ctx ?? "", items: shownItems, numbered: page?.head?.k == "album",
+                               rowBackground: deepTop.map { _ in Color.clear }, hideLastLine: !footer.isEmpty && end)
                 }
                 if page != nil && !end && problem.isEmpty {
                     HStack(spacing: 12) {
@@ -2779,10 +2858,47 @@ struct MusicPageView: View {
                     }
                     .onAppear { if !loading { Task { await more() } } }
                     .id(items.count)
+                    .listRowBackground(deepTop.map { _ in Color.clear })
+                }
+            }
+            if end, !footer.isEmpty {
+                Section {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Divider()
+                        VStack(alignment: .leading, spacing: -1.3) {
+                            ForEach(footer, id: \.self) { Text($0) }
+                        }
+                        .font(.footnote).foregroundColor(.secondary)
+                        .padding(.top, 17)
+                        .padding(.bottom, 38)
+                    }
+                    .padding(.horizontal, MusicRowInsets.lead(wide))
+                    .listRowInsets(EdgeInsets())
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(deepTop.map { _ in Color.clear })
+                }
+            }
+            if end, !related.isEmpty {
+                Section {
+                    ForEach(Array(related.enumerated()), id: \.offset) { _, s in
+                        MusicShelf(section: s, width: UIScreen.main.bounds.width)
+                            .listRowInsets(EdgeInsets())
+                            .listRowSeparator(.hidden)
+                            .listRowBackground(deep)
+                    }
+                    Color.clear.frame(height: 120)
+                        .listRowInsets(EdgeInsets())
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(deep)
                 }
             }
         }
         .listStyle(.plain)
+        .hideListBackground(deepTop != nil)
+        .background((deepTop ?? Color.clear).ignoresSafeArea())
+        .sheet(item: Binding(get: { shareURL.map { ShareItem(url: $0) } }, set: { if $0 == nil { shareURL = nil } })) { s in
+            ShareSheet(items: [s.url])
+        }
         .toolbar {
             ToolbarItemGroup(placement: .navigationBarTrailing) {
                 if let p = page, p.head == nil, p.all == true {
@@ -2790,6 +2906,10 @@ struct MusicPageView: View {
                         .accessibilityLabel("재생")
                     Button { music.playAll(ctx: p.ctx ?? "", shuffle: true) } label: { Image(systemName: "shuffle") }
                         .accessibilityLabel("임의 재생")
+                }
+                if let u = webURL, let url = URL(string: u) {
+                    Button { shareURL = url } label: { Image(systemName: "square.and.arrow.up") }
+                        .accessibilityLabel("공유")
                 }
             }
         }
@@ -2823,6 +2943,10 @@ struct MusicPageView: View {
         if let c = r.cover { cover = URL(string: c) }
         for row in r.items ?? [] { rowArt[row.i] = row.a }
         items = items.map { var x = $0; if x.a == nil { x.a = rowArt[x.i] }; return x }
+        if web == nil, let u = r.url {
+            webURL = u
+            if let w = try? await MusicWebStore.shared.page(u), w.ok { web = w }
+        }
     }
 
     private func more() async {
@@ -2843,7 +2967,9 @@ struct MusicPageView: View {
 
     @ViewBuilder private func header(_ p: LaptopMusic.Page, _ h: LaptopMusic.Head) -> some View {
         Section {
-            MusicHeader(kind: h.k, title: h.t, sub: h.s, meta: h.m, cover: cover, playable: p.all == true,
+            MusicHeader(kind: h.k, title: h.t, sub: web?.head?.s ?? h.s, meta: h.m, cover: cover, playable: p.all == true,
+                        badge: web?.head?.b, ink: deep,
+                        add: { await music.addToLibrary(ctx: p.ctx ?? "") },
                         play: { music.playAll(ctx: p.ctx ?? "", shuffle: false) },
                         shuffle: { music.playAll(ctx: p.ctx ?? "", shuffle: true) })
                 .listRowBackground(Color.clear)
@@ -3161,6 +3287,51 @@ struct ShareSheet: UIViewControllerRepresentable {
         UIActivityViewController(activityItems: items, applicationActivities: nil)
     }
     func updateUIViewController(_ vc: UIActivityViewController, context: Context) {}
+}
+
+struct LyricSharePicker: View {
+    @ObservedObject private var music = LaptopMusic.shared
+    @Environment(\.dismiss) private var dismiss
+    @State private var picked: Set<Int> = []
+    @State private var sharing = false
+
+    private var text: String {
+        let lines = picked.sorted().compactMap { music.lyrics.indices.contains($0) ? music.lyrics[$0] : nil }
+        let who = [music.now?.title ?? "", music.now?.artistName ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
+        return lines.joined(separator: "\n") + (who.isEmpty ? "" : "\n\n— \(who)")
+    }
+
+    var body: some View {
+        NavStack {
+            List {
+                ForEach(Array(music.lyrics.enumerated()), id: \.offset) { i, line in
+                    if !line.trimmingCharacters(in: .whitespaces).isEmpty {
+                        Button {
+                            if picked.contains(i) { picked.remove(i) } else if picked.count < 5 { picked.insert(i) }
+                        } label: {
+                            HStack(spacing: 12) {
+                                Text(line).font(.body.weight(picked.contains(i) ? .semibold : .regular))
+                                    .foregroundColor(picked.contains(i) ? .primary : .secondary)
+                                Spacer(minLength: 8)
+                                if picked.contains(i) { Image(systemName: "checkmark").foregroundStyle(.tint).accessibilityHidden(true) }
+                            }
+                        }
+                        .accessibilityAddTraits(picked.contains(i) ? .isSelected : [])
+                    }
+                }
+            }
+            .listStyle(.plain)
+            .navigationTitle("가사 공유")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("취소") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("공유") { sharing = true }.disabled(picked.isEmpty)
+                }
+            }
+            .sheet(isPresented: $sharing) { ShareSheet(items: [text]) }
+        }
+    }
 }
 
 enum QueuePart: Hashable { case history, queue, auto }

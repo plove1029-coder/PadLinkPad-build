@@ -36,6 +36,8 @@ enum MusicWeb {
         let a: String?
         let c: String?
         let u: String?
+        let f: String?
+        let b: String?
     }
     struct Page: Decodable {
         let ok: Bool
@@ -60,6 +62,39 @@ enum MusicWeb {
     static func color(_ hex: String?) -> Color? {
         guard let hex, hex.count == 6, let v = UInt32(hex, radix: 16) else { return nil }
         return Color(red: Double((v >> 16) & 0xff) / 255, green: Double((v >> 8) & 0xff) / 255, blue: Double(v & 0xff) / 255)
+    }
+
+    static func deep(_ hex: String?) -> Color? {
+        guard let c = color(hex) else { return nil }
+        var h: CGFloat = 0, s: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        UIColor(c).getHue(&h, saturation: &s, brightness: &b, alpha: &a)
+        return Color(hue: Double(h), saturation: Double(min(s * 3.3, 0.6)), brightness: 0.18)
+    }
+
+    static func deepTop(_ hex: String?) -> Color? {
+        guard let c = color(hex) else { return nil }
+        var h: CGFloat = 0, s: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        UIColor(c).getHue(&h, saturation: &s, brightness: &b, alpha: &a)
+        return Color(hue: Double(h), saturation: Double(min(s * 3.3, 0.6) * 0.75), brightness: 0.235)
+    }
+
+    static func footer(_ f: String?, durations: [String?]) -> [String] {
+        guard let f, !f.isEmpty else { return [] }
+        var lines = f.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        if let i = lines.firstIndex(where: { $0.hasPrefix("노래 ") && $0.contains("곡") }) {
+            var line = String(lines[i].dropFirst(3))
+            let secs = durations.compactMap { d -> Int? in
+                guard let d else { return nil }
+                let p = d.split(separator: ":").compactMap { Int($0) }
+                return p.count == 2 ? p[0] * 60 + p[1] : p.count == 3 ? p[0] * 3600 + p[1] * 60 + p[2] : nil
+            }
+            if !secs.isEmpty, secs.count == durations.count, let comma = line.range(of: ", ") {
+                let m = Int((Double(secs.reduce(0, +)) / 60).rounded())
+                line = String(line[..<comma.lowerBound]) + ", " + (m >= 60 ? "\(m / 60)시간 \(m % 60)분" : "\(m)분")
+            }
+            lines[i] = line
+        }
+        return lines
     }
 
     static func opens(_ k: String) -> Bool { ["album", "playlist", "artist", "curator", "room", "other"].contains(k) }
@@ -334,12 +369,12 @@ private struct MusicAccessoryBar: View {
                 .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 1) {
                     if !hasTrack {
-                        Text("재생 중 아님").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary).lineLimit(1)
+                        Text("재생 중 아님").font(Self.appFont(.subheadline, .semibold)).foregroundStyle(.secondary).lineLimit(1)
                     } else if music.loadingPlay {
-                        Text("로드 중…").font(.subheadline.weight(.semibold)).lineLimit(1)
+                        Text("로드 중…").font(Self.appFont(.subheadline, .semibold)).lineLimit(1)
                     } else {
-                        MarqueeText(text: music.now?.title ?? "", font: .subheadline.weight(.semibold))
-                        Text(music.now?.artistName ?? "").font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+                        MarqueeText(text: music.now?.title ?? "", font: Self.appFont(.subheadline, .semibold))
+                        Text(music.now?.artistName ?? "").font(Self.appFont(.caption1, .regular)).foregroundStyle(.secondary).lineLimit(1)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -368,6 +403,12 @@ private struct MusicAccessoryBar: View {
         .foregroundStyle(.primary)
         .padding(.leading, inline ? 15 : 16)
         .padding(.trailing, inline ? 11 : 12)
+    }
+
+    static func appFont(_ style: UIFont.TextStyle, _ weight: UIFont.Weight) -> Font {
+        let t = UITraitCollection(preferredContentSizeCategory: UIApplication.shared.preferredContentSizeCategory)
+        let pt = UIFont.preferredFont(forTextStyle: style, compatibleWith: t).pointSize
+        return Font(UIFont.systemFont(ofSize: pt, weight: weight))
     }
 
     private func idleRow(art: CGFloat) -> some View {
@@ -686,11 +727,11 @@ struct MusicCardLabel<Art: View>: View {
                 .padding(.bottom, 6)
                 .accessibilityHidden(true)
             HStack(spacing: 4) {
-                Text(title).font(.subheadline).lineLimit(1)
-                if explicit { MusicRow.explicitBadge }
+                Text(title).font(.footnote).lineLimit(1)
+                if explicit { MusicRow.badge(10.3) }
             }
             if !sub.isEmpty {
-                Text(sub).font(.subheadline).foregroundColor(.secondary).lineLimit(1)
+                Text(sub).font(.footnote).foregroundColor(.secondary).lineLimit(1)
             }
         }
         .frame(width: width, alignment: round ? .center : .leading)
@@ -714,10 +755,10 @@ struct MusicGridCell: View {
                 .padding(.bottom, 6)
                 .accessibilityHidden(true)
             HStack(spacing: 4) {
-                Text(title).font(.subheadline).lineLimit(1)
-                if explicit { MusicRow.explicitBadge }
+                Text(title).font(.footnote).lineLimit(1)
+                if explicit { MusicRow.badge(10.3) }
             }
-            Text(sub).font(.subheadline).foregroundColor(.secondary).lineLimit(1)
+            Text(sub).font(.footnote).foregroundColor(.secondary).lineLimit(1)
         }
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
@@ -779,6 +820,7 @@ struct MusicShelf: View {
     let section: MusicWeb.Section
     let width: CGFloat
     var numbered = false
+    var albumArtist: String? = nil
     @Environment(\.horizontalSizeClass) private var size
     private var wide: Bool { size == .regular }
     private var lead: CGFloat { MusicMetrics.lead(wide) }
@@ -808,10 +850,10 @@ struct MusicShelf: View {
                             .padding(.bottom, 6)
                             .accessibilityHidden(true)
                         HStack(spacing: 4) {
-                            Text(it.title).font(.subheadline).lineLimit(1)
-                            if it.e == true { MusicRow.explicitBadge }
+                            Text(it.title).font(.footnote).lineLimit(1)
+                            if it.e == true { MusicRow.badge(10.3) }
                         }
-                        if !it.sub.isEmpty { Text(it.sub).font(.subheadline).foregroundColor(.secondary).lineLimit(1) }
+                        if !it.sub.isEmpty { Text(it.sub).font(.footnote).foregroundColor(.secondary).lineLimit(1) }
                     }
                     .contentShape(Rectangle())
                     .accessibilityElement(children: .combine)
@@ -840,8 +882,8 @@ struct MusicShelf: View {
         return MusicWebTap(item: it) {
             VStack(alignment: .leading, spacing: 1) {
                 Text(it.h ?? " ").font(.footnote).foregroundColor(.secondary).lineLimit(1)
-                Text(it.title).font(wide ? .title3 : .title2).lineLimit(1)
-                Text(it.sub.isEmpty ? " " : it.sub).font(wide ? .title3 : .title2).foregroundColor(.secondary).lineLimit(1)
+                Text(it.title).font(.title3).lineLimit(1)
+                Text(it.sub.isEmpty ? " " : it.sub).font(.title3).foregroundColor(.secondary).lineLimit(1)
                 ZStack(alignment: .bottomLeading) {
                     MusicWebArt(item: it, w: w, h: w / 1.5)
                     if let d = it.d, !d.isEmpty {
@@ -936,10 +978,10 @@ struct MusicShelf: View {
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 1) {
                         HStack(spacing: 4) {
-                            Text(it.title).font(.body).lineLimit(1)
+                            Text(it.title).font(.callout).lineLimit(1)
                             if it.e == true { MusicRow.explicitBadge }
                         }
-                        Text(it.sub).font(.subheadline).foregroundColor(.secondary).lineLimit(1)
+                        Text(it.sub).font(.footnote).foregroundColor(.secondary).lineLimit(1)
                     }
                     Spacer(minLength: 0)
                 }
@@ -1007,37 +1049,41 @@ struct MusicShelf: View {
             ForEach(Array(items.enumerated()), id: \.offset) { i, it in
                 HStack(spacing: 0) {
                     MusicWebTap(item: it) {
-                        HStack(spacing: 12) {
+                        HStack(spacing: numbered ? 10 : 12) {
                             if numbered {
-                                Text(it.n.map { "\($0)" } ?? "\(i + 1)").font(.body).foregroundColor(.secondary)
-                                    .frame(width: 24, alignment: .trailing)
+                                Text(it.n.map { "\($0)" } ?? "\(i + 1)").font(.callout.monospacedDigit()).foregroundColor(.secondary)
+                                    .lineLimit(1).fixedSize()
+                                    .frame(width: 18)
                             } else {
                                 MusicWebArt(item: it, w: 48, h: 48).frame(width: 48, height: 48)
                                     .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
                                     .accessibilityHidden(true)
                             }
-                            VStack(alignment: .leading, spacing: 1) {
-                                HStack(spacing: 4) {
-                                    Text(it.title).font(.body).lineLimit(1)
-                                    if it.e == true { MusicRow.explicitBadge }
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 6) {
+                                    Text(it.title).font(.callout).lineLimit(1)
+                                    if it.e == true { MusicRow.badge(numbered ? 10.3 : 11.3) }
                                 }
-                                if !numbered && !it.sub.isEmpty {
-                                    Text(it.sub).font(.subheadline).foregroundColor(.secondary).lineLimit(1)
+                                if !it.sub.isEmpty && !(numbered && it.sub == albumArtist) {
+                                    Text(it.sub).font(.footnote).foregroundColor(.secondary).lineLimit(1)
                                 }
                             }
                             Spacer(minLength: 8)
                             if let d = it.dur, wide { Text(d).font(.subheadline).foregroundColor(.secondary) }
                         }
-                        .frame(minHeight: numbered ? 44 : 56)
+                        .frame(minHeight: numbered ? (it.sub.isEmpty || it.sub == albumArtist ? 44 : 57.3) : 56)
                         .contentShape(Rectangle())
                     }
-                    Menu { MusicWebMenu(item: it) } label: { MusicTrailing.dots }.tint(.primary)
+                    Menu { MusicWebMenu(item: it) } label: { MusicTrailing.dotsBox(height: 40) }.tint(.primary)
                 }
-                .overlay(alignment: .bottom) { Divider().padding(.leading, numbered ? 36 : 60) }
+                .overlay(alignment: .bottom) {
+                    Divider().padding(.leading, i == items.count - 1 && numbered && !wide ? 0 : numbered ? 28 : 60)
+                        .padding(.trailing, wide ? 0 : 10)
+                }
             }
         }
         .padding(.leading, lead)
-        .padding(.trailing, wide ? 14 : 4)
+        .padding(.trailing, wide ? 14 : 10)
     }
 }
 
@@ -1115,6 +1161,7 @@ struct MusicWebPage: View {
     @State private var loading = false
     @State private var width: CGFloat = UIScreen.main.bounds.width
     @Environment(\.horizontalSizeClass) private var size
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         ScrollView {
@@ -1122,7 +1169,8 @@ struct MusicWebPage: View {
                 if let h = page?.head {
                     MusicHeader(kind: h.k, title: h.t, sub: h.s ?? "", meta: h.m ?? "",
                                 cover: MusicWeb.art(h.a, 600, 600), playable: h.u != nil && h.k != "artist" && h.k != "curator",
-                                canShuffle: h.k != "station",
+                                canShuffle: h.k != "station", badge: h.b,
+                                ink: scheme == .dark && size != .regular ? MusicWeb.deep(h.c) : nil,
                                 play: { if let u = h.u { LaptopMusic.shared.playLink(u) } },
                                 shuffle: { if let u = h.u { LaptopMusic.shared.playLink(u, how: "shuffle") } })
                 }
@@ -1135,7 +1183,17 @@ struct MusicWebPage: View {
                         .padding(.top, 20)
                 }
                 ForEach(Array((page?.sections ?? []).enumerated()), id: \.offset) { _, s in
-                    MusicShelf(section: s, width: width, numbered: page?.head?.k == "album")
+                    MusicShelf(section: s, width: width, numbered: page?.head?.k == "album", albumArtist: page?.head?.s)
+                    if s.k == "list", page?.head?.k == "album" {
+                        let lines = MusicWeb.footer(page?.head?.f, durations: s.items.map { $0.dur })
+                        if !lines.isEmpty {
+                            VStack(alignment: .leading, spacing: -1.3) { ForEach(lines, id: \.self) { Text($0) } }
+                                .font(.footnote).foregroundColor(.secondary)
+                                .padding(.horizontal, MusicMetrics.lead(size == .regular))
+                                .padding(.top, 19.7)
+                                .padding(.bottom, 14)
+                        }
+                    }
                 }
                 Color.clear.frame(height: 24)
             }
@@ -1151,7 +1209,10 @@ struct MusicWebPage: View {
     }
 
     @ViewBuilder private var tint: some View {
-        if let c = MusicWeb.color(page?.head?.c) {
+        if scheme == .dark, size != .regular, ["album", "playlist"].contains(page?.head?.k ?? ""),
+           let top = MusicWeb.deepTop(page?.head?.c), let low = MusicWeb.deep(page?.head?.c) {
+            LinearGradient(colors: [top, top, low], startPoint: .top, endPoint: .bottom)
+        } else if let c = MusicWeb.color(page?.head?.c) {
             LinearGradient(colors: [c.opacity(0.55), c.opacity(0.25)], startPoint: .top, endPoint: .bottom)
         } else {
             Color.clear
@@ -1181,9 +1242,14 @@ struct MusicHeader: View {
     let cover: URL?
     var playable = true
     var canShuffle = true
+    var badge: String? = nil
+    var ink: Color? = nil
+    var add: (() async -> Bool)? = nil
     let play: () -> Void
     let shuffle: () -> Void
     @Environment(\.horizontalSizeClass) private var size
+    @State private var adding = false
+    @State private var added = false
 
     private var art: some View {
         ZStack {
@@ -1210,7 +1276,7 @@ struct MusicHeader: View {
                 Spacer(minLength: 0)
                 Text(title).font(.title.weight(.bold)).lineLimit(2)
                 if !sub.isEmpty { Text(sub).font(.title).foregroundStyle(kind == "album" ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary)).lineLimit(1) }
-                if !meta.isEmpty { Text(meta).font(.subheadline).foregroundColor(.secondary).lineLimit(2).padding(.top, 4) }
+                if !meta.isEmpty || badgeText != nil { metaLine.font(.subheadline).foregroundColor(.secondary).lineLimit(2).padding(.top, 4) }
                 Spacer(minLength: 0)
                 if playable {
                     HStack(spacing: 14) {
@@ -1241,30 +1307,84 @@ struct MusicHeader: View {
         .padding(.bottom, 24)
     }
 
+    private var badgeText: Text? {
+        switch badge {
+        case "atmos": return Text("Dolby Atmos")
+        case "hires": return Text(Image(systemName: "waveform")) + Text(" Hi-Res 무손실")
+        case "lossless": return Text(Image(systemName: "waveform")) + Text(" 무손실")
+        default: return nil
+        }
+    }
+
+    private var metaLine: Text {
+        var t = Text(meta)
+        if let b = badgeText { t = meta.isEmpty ? b : t + Text(" · ") + b }
+        return t
+    }
+
     private var phone: some View {
-        VStack(spacing: 6) {
-            art.frame(width: 240, height: 240).padding(.bottom, 10)
-            Text(title).font(.title3.weight(.bold)).multilineTextAlignment(.center)
-            if !sub.isEmpty { Text(sub).font(.title3).foregroundStyle(.tint).multilineTextAlignment(.center) }
-            if !meta.isEmpty {
-                Text(meta).font(.caption).foregroundColor(.secondary).multilineTextAlignment(.center).lineLimit(kind == "album" ? 1 : 3)
+        let w = min(UIScreen.main.bounds.width * 0.652, 300)
+        return VStack(spacing: 0) {
+            art.frame(width: w, height: w)
+            Text(title).font(.title2.weight(.bold)).multilineTextAlignment(.center)
+                .padding(.top, 21)
+            if !sub.isEmpty {
+                Text(sub).font(.title3).foregroundColor(kind == "album" ? .primary : .secondary).multilineTextAlignment(.center)
+                    .padding(.top, 3)
+            }
+            if !meta.isEmpty || badgeText != nil {
+                metaLine.font(.caption.weight(.semibold)).foregroundColor(.primary.opacity(0.78))
+                    .multilineTextAlignment(.center).lineLimit(kind == "album" ? 1 : 3)
+                    .padding(.top, 6)
             }
             if playable {
-                HStack(spacing: 12) {
-                    Button(action: play) { Label("재생", systemImage: "play.fill").frame(maxWidth: .infinity) }
+                HStack(spacing: 14.7) {
                     if canShuffle {
-                        Button(action: shuffle) { Label("임의 재생", systemImage: "shuffle").frame(maxWidth: .infinity) }
+                        Button(action: shuffle) {
+                            Image(systemName: "shuffle").font(.subheadline.weight(.semibold)).foregroundColor(.primary)
+                                .frame(width: 47, height: 47).contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .glass(Circle(), interactive: true)
+                        .accessibilityLabel("임의 재생")
+                    }
+                    Button(action: play) {
+                        HStack(spacing: 7) {
+                            Image(systemName: "play.fill").font(.subheadline.weight(.bold))
+                            Text("재생").font(.body.weight(.bold))
+                        }
+                        .foregroundColor(ink ?? .black)
+                        .frame(width: 159, height: 47)
+                        .background(Color.white, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    if let add {
+                        Button {
+                            guard !adding, !added else { return }
+                            adding = true
+                            Task {
+                                let ok = await add()
+                                await MainActor.run { adding = false; added = ok }
+                            }
+                        } label: {
+                            ZStack {
+                                if adding { ProgressView() }
+                                else { Image(systemName: added ? "checkmark" : "plus").font(.title3.weight(.medium)).foregroundColor(.primary) }
+                            }
+                            .frame(width: 47, height: 47).contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .glass(Circle(), interactive: true)
+                        .disabled(adding || added)
+                        .accessibilityLabel(added ? "보관함에 있음" : "보관함에 추가")
                     }
                 }
-                .buttonStyle(.bordered)
-                .buttonBorderShape(.capsule)
-                .controlSize(.large)
-                .font(.subheadline.weight(.semibold))
                 .padding(.top, 12)
             }
+            Divider().padding(.top, 23.7)
         }
         .frame(maxWidth: .infinity)
         .padding(.horizontal, 20)
-        .padding(.vertical, 8)
+        .padding(.top, -7)
     }
 }
