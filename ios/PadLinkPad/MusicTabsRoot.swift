@@ -14,6 +14,7 @@ enum MusicWeb {
         let k: String
         var u: String?
         var e: Bool?
+        var pop: Bool?
         var n: Int?
         var dur: String?
         var x: String?
@@ -188,12 +189,32 @@ extension View {
 }
 
 struct MusicStack<C: View>: View {
+    var active = false
     @ViewBuilder let content: () -> C
+    @ObservedObject private var music = LaptopMusic.shared
+    @State private var go: LaptopMusic.GoRequest?
+    @State private var goOn = false
+
+    private var linked: some View {
+        content().musicCloseButton()
+            .background(NavigationLink(destination: Group { if let g = go { MusicWebPage(url: g.url, title: g.title) } },
+                                       isActive: $goOn) { EmptyView() }.hidden())
+            .onAppear { take(music.goRequest) }
+            .onChange(of: music.goRequest) { take($0) }
+    }
+
+    private func take(_ r: LaptopMusic.GoRequest?) {
+        guard active, let r else { return }
+        music.goRequest = nil
+        go = r
+        goOn = true
+    }
+
     var body: some View {
         if #available(iOS 16.0, *) {
-            NavigationStack { content().musicCloseButton() }
+            NavigationStack { linked }
         } else {
-            NavigationView { content().musicCloseButton() }.navigationViewStyle(.stack)
+            NavigationView { linked }.navigationViewStyle(.stack)
         }
     }
 }
@@ -216,6 +237,7 @@ struct MusicRoot: View {
         .environment(\.musicClose, { dismiss() })
         .musicPlayer($showPlayer)
         .task { await loadNav() }
+        .onChange(of: music.goRequest) { r in if r != nil, case .nav = pick { pick = .home } }
         .onAppear { music.watch(true) }
         .onDisappear { music.watch(false) }
     }
@@ -227,15 +249,15 @@ struct MusicRoot: View {
 
     private var legacy: some View {
         TabView(selection: $pick) {
-            MusicStack { MusicHomeTab() }
+            MusicStack(active: pick == .home) { MusicHomeTab() }
                 .tabItem { Label("홈", systemImage: "house.fill") }.tag(Pick.home)
-            MusicStack { MusicWebPage(url: "/kr/new", title: "새로운 음악", root: true) }
+            MusicStack(active: pick == .new) { MusicWebPage(url: "/kr/new", title: "새로운 음악", root: true) }
                 .tabItem { Label("새로운 음악", systemImage: "square.grid.2x2.fill") }.tag(Pick.new)
-            MusicStack { MusicWebPage(url: "/kr/radio", title: "라디오", root: true) }
+            MusicStack(active: pick == .radio) { MusicWebPage(url: "/kr/radio", title: "라디오", root: true) }
                 .tabItem { Label("라디오", systemImage: "dot.radiowaves.left.and.right") }.tag(Pick.radio)
-            MusicStack { MusicLibraryTab() }
+            MusicStack(active: pick == .library) { MusicLibraryTab() }
                 .tabItem { Label("보관함", systemImage: "square.stack.fill") }.tag(Pick.library)
-            MusicStack { MusicBrowser() }
+            MusicStack(active: pick == .search) { MusicBrowser() }
                 .tabItem { Label("검색", systemImage: "magnifyingglass") }.tag(Pick.search)
         }
     }
@@ -261,25 +283,25 @@ private struct MusicTabsModern: View {
     var body: some View {
         TabView(selection: $pick) {
             Tab("홈", systemImage: "house.fill", value: MusicRoot.Pick.home) {
-                MusicStack { MusicHomeTab() }
+                MusicStack(active: pick == .home) { MusicHomeTab() }
             }
             .customizationID("music.home")
             Tab("새로운 음악", systemImage: "square.grid.2x2.fill", value: MusicRoot.Pick.new) {
-                MusicStack { MusicWebPage(url: "/kr/new", title: "새로운 음악", root: true) }
+                MusicStack(active: pick == .new) { MusicWebPage(url: "/kr/new", title: "새로운 음악", root: true) }
             }
             .customizationID("music.new")
             Tab("라디오", systemImage: "dot.radiowaves.left.and.right", value: MusicRoot.Pick.radio) {
-                MusicStack { MusicWebPage(url: "/kr/radio", title: "라디오", root: true) }
+                MusicStack(active: pick == .radio) { MusicWebPage(url: "/kr/radio", title: "라디오", root: true) }
             }
             .customizationID("music.radio")
             if !wide {
                 Tab("보관함", systemImage: "music.note.square.stack.fill", value: MusicRoot.Pick.library) {
-                    MusicStack { MusicLibraryTab() }
+                    MusicStack(active: pick == .library) { MusicLibraryTab() }
                 }
                 .customizationID("music.library")
             }
             Tab("검색", systemImage: "magnifyingglass", value: MusicRoot.Pick.search, role: .search) {
-                MusicStack { MusicBrowser() }
+                MusicStack(active: pick == .search) { MusicBrowser() }
             }
             .customizationID("music.search")
             if wide {
@@ -1054,6 +1076,7 @@ struct MusicShelf: View {
                                 Text(it.n.map { "\($0)" } ?? "\(i + 1)").font(.callout.monospacedDigit()).foregroundColor(.secondary)
                                     .lineLimit(1).fixedSize()
                                     .frame(width: 18)
+                                    .overlay(alignment: .leading) { if it.pop == true { MusicRow.popDot } }
                             } else {
                                 MusicWebArt(item: it, w: 48, h: 48).frame(width: 48, height: 48)
                                     .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
@@ -1347,6 +1370,8 @@ struct MusicHeader: View {
                         .buttonStyle(.plain)
                         .glass(Circle(), interactive: true)
                         .accessibilityLabel("임의 재생")
+                    } else if add != nil {
+                        Color.clear.frame(width: 47, height: 47).accessibilityHidden(true)
                     }
                     Button(action: play) {
                         HStack(spacing: 7) {
@@ -1377,6 +1402,8 @@ struct MusicHeader: View {
                         .glass(Circle(), interactive: true)
                         .disabled(adding || added)
                         .accessibilityLabel(added ? "보관함에 있음" : "보관함에 추가")
+                    } else if canShuffle {
+                        Color.clear.frame(width: 47, height: 47).accessibilityHidden(true)
                     }
                 }
                 .padding(.top, 12)

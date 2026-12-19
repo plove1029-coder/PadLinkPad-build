@@ -8,6 +8,9 @@ import SwiftUI
 final class LaptopMusic: ObservableObject {
     static let shared = LaptopMusic()
 
+    struct GoRequest: Equatable { let id = UUID(); let url: String; let title: String }
+    @Published var goRequest: GoRequest?
+
     struct Now: Decodable {
         var ok: Bool
         var running: Bool?
@@ -33,6 +36,7 @@ final class LaptopMusic: ObservableObject {
         let n: Int?
         let g: String?
         let e: Bool?
+        var pop: Bool?
         var id: Int { i }
         var hint: String { LaptopMusic.b64("\(t)\u{1f}\(s)") }
     }
@@ -705,6 +709,7 @@ struct MusicCard: View {
         .onDisappear { music.watch(false) }
         .musicPlayer($showPlayer)
         .fullScreenCover(isPresented: $showMusic) { MusicRoot() }
+        .onChange(of: music.goRequest) { r in if r != nil, !showMusic { showMusic = true } }
     }
 
     private var emptyRow: some View {
@@ -1693,10 +1698,7 @@ struct MusicPlayer: View {
     @State private var actBusy: String?
     @State private var actNote = ""
     @State private var shareURL: URL?
-    @State private var goPage: GoPage?
     @State private var lyricShare = false
-
-    struct GoPage: Identifiable { let url: String; let title: String; var id: String { url } }
 
     private var titleActions: some View {
         let fav = music.favorite
@@ -1755,10 +1757,6 @@ struct MusicPlayer: View {
         .sheet(item: Binding(get: { shareURL.map { ShareItem(url: $0) } }, set: { if $0 == nil { shareURL = nil } })) { s in
             ShareSheet(items: [s.url])
         }
-        .sheet(item: $goPage) { g in
-            MusicStack { MusicWebPage(url: g.url, title: g.title) }
-                .environment(\.musicClose, { goPage = nil })
-        }
         .sheet(isPresented: $lyricShare) { LyricSharePicker() }
     }
 
@@ -1770,7 +1768,8 @@ struct MusicPlayer: View {
                 actBusy = nil
                 if what == "link", let s = r?.link, let u = URL(string: s) { shareURL = u; return }
                 if what == "album" || what == "artist", r?.ok == true, let s = r?.link {
-                    goPage = GoPage(url: s, title: what == "album" ? (music.now?.albumName ?? "") : (music.now?.artistName ?? ""))
+                    music.goRequest = LaptopMusic.GoRequest(url: s, title: what == "album" ? (music.now?.albumName ?? "") : (music.now?.artistName ?? ""))
+                    close(true)
                     return
                 }
                 let note = r?.ok == true ? (r?.note ?? "") : (r?.note ?? "노트북에 닿지 않아요")
@@ -2121,6 +2120,7 @@ struct MusicRow: View {
                     Text(item.n.map(String.init) ?? "").font(.callout.monospacedDigit()).foregroundStyle(.secondary)
                         .lineLimit(1).fixedSize()
                         .frame(width: 18)
+                        .overlay(alignment: .leading) { if item.pop == true { Self.popDot } }
                 } else {
                     let cover = ZStack {
                         Color(.tertiarySystemFill)
@@ -2156,6 +2156,10 @@ struct MusicRow: View {
             }
         }
         .accessibilityElement(children: .combine)
+    }
+
+    static var popDot: some View {
+        Circle().fill(Color.secondary).frame(width: 6, height: 6).offset(x: -11.7).accessibilityHidden(true)
     }
 
     static var explicitBadge: some View { badge(11.3) }
@@ -2249,6 +2253,7 @@ struct MusicItems: View {
                     .modifier(MusicRowInsets(vertical: numbered && item.n != nil ? 8 : 10))
                     .listRowBackground(rowBackground)
                     .listRowSeparator(hideLastLine && item.id == items.last?.id ? .hidden : .automatic, edges: .bottom)
+                    .listRowSeparator(numbered && item.id == items.first?.id ? .hidden : .automatic, edges: .top)
                     .swipeActions(edge: .trailing) {
                         Button { act(item,.last) } label: { Label("이 다음에 재생", systemImage: "text.line.last.and.arrowtriangle.forward") }
                             .tint(.orange)
@@ -2798,6 +2803,7 @@ struct MusicPageView: View {
             guard let n = x.n, let w = subs[n] else { return x }
             var y = x
             y.s = w == albumArtist ? "" : w
+            if let wi = list.items.first(where: { ($0.n ?? 0) == n }) { y.pop = wi.pop }
             return y
         }
     }
