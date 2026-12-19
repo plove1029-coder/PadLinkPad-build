@@ -473,9 +473,12 @@ final class LatencyStats {
     private var smoothAt = 0.0
     func offset() -> Int64? {
         lock.lock(); defer { lock.unlock() }
-        guard let best = pongs.min(by: { $0.rtt < $1.rtt })?.offset else { return nil }
+        guard let bestPong = pongs.min(by: { $0.rtt < $1.rtt }) else { return nil }
+        let best = bestPong.offset
         let t = CACurrentMediaTime()
-        if let s = smooth, pongs.count >= 5 {
+        if let s = smooth, abs(best - s) > 100_000, bestPong.rtt < 50_000 {
+            smooth = best
+        } else if let s = smooth, pongs.count >= 5 {
             let step = Int64(max(0, t - smoothAt) * 2000)
             smooth = s + min(max(best - s, -step), step)
         } else {

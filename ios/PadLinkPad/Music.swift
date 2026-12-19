@@ -597,6 +597,10 @@ final class LaptopMusic: ObservableObject {
         request("LINK \(Self.b64(url))\(how == "now" ? "" : " \(how)")", loading: how == "now" || how == "shuffle", fail: "재생할 수 없음")
     }
 
+    func homePlay(_ key: String) {
+        request("HOMEPLAY \(key)", loading: true, fail: "재생할 수 없음")
+    }
+
     private func request(_ cmd: String, loading: Bool, fail: String) {
         if loading { loadingPlay = true }
         Task {
@@ -2385,7 +2389,7 @@ struct MusicBrowser: View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass").font(.body.weight(.medium)).foregroundColor(.primary).accessibilityHidden(true)
             ZStack(alignment: .leading) {
-                if !query.isEmpty {
+                if !query.isEmpty, query.trimmingCharacters(in: .whitespaces) == searched {
                     HStack(spacing: 0) {
                         Text(query).hidden()
                         Text("(\(scopeName))").foregroundColor(.secondary)

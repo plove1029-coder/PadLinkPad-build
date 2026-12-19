@@ -16,6 +16,7 @@ enum MusicWeb {
         var e: Bool?
         var n: Int?
         var dur: String?
+        var x: String?
         var title: String { t ?? "" }
         var sub: String { s ?? "" }
     }
@@ -43,6 +44,7 @@ enum MusicWeb {
         let head: Head?
         let sections: [Section]?
         let note: String?
+        var pending: Bool?
     }
 
     static func art(_ tpl: String?, _ w: CGFloat, _ h: CGFloat) -> URL? {
@@ -73,6 +75,16 @@ enum MusicWeb {
         if !fresh, let p = pages[url], Date().timeIntervalSince(p.at) < 600 { return p.page }
         let r = try await LaptopMusic.shared.call("WEB \(LaptopMusic.b64(url))", MusicWeb.Page.self)
         if r.ok { pages[url] = (r, Date()) }
+        return r
+    }
+
+    @Published private(set) var home: MusicWeb.Page?
+    private var homeAt = Date.distantPast
+
+    func loadHome(fresh: Bool = false, again: Bool = false) async throws -> MusicWeb.Page {
+        if !fresh, !again, let h = home, h.pending != true, Date().timeIntervalSince(homeAt) < 600 { return h }
+        let r = try await LaptopMusic.shared.call(fresh ? "HOME fresh" : "HOME", MusicWeb.Page.self)
+        if r.ok { home = r; homeAt = Date() }
         return r
     }
 
@@ -304,15 +316,58 @@ private struct MusicAccessoryBar: View {
         if size == .regular && placement != .inline { pad } else { phone }
     }
 
+    private var inline: Bool { placement == .inline }
+
     private var phone: some View {
-        Group {
-            if hasTrack {
-                NowPlayingRow(art: 32) { open(nil) }
-            } else {
-                idleRow(art: 32)
+        HStack(spacing: 0) {
+            HStack(spacing: inline ? 8 : 9) {
+                ZStack {
+                    Color.secondary.opacity(0.15)
+                    if let img = music.art, !music.loadingPlay {
+                        Image(uiImage: img).resizable().scaledToFill()
+                    } else {
+                        Image(systemName: "music.note").font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+                .frame(width: 30, height: 30)
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 1) {
+                    if !hasTrack {
+                        Text("재생 중 아님").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary).lineLimit(1)
+                    } else if music.loadingPlay {
+                        Text("로드 중…").font(.subheadline.weight(.semibold)).lineLimit(1)
+                    } else {
+                        MarqueeText(text: music.now?.title ?? "", font: .subheadline.weight(.semibold))
+                        Text(music.now?.artistName ?? "").font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .contentShape(Rectangle())
+            .onTapGesture { open(nil) }
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityHint("크게 열어요")
+            Button { music.key("toggle") } label: {
+                Image(systemName: playing ? "pause.fill" : "play.fill").font(.title3)
+                    .frame(width: 36, height: 36).contentShape(Rectangle())
+            }
+            .padding(.leading, 6)
+            .accessibilityLabel(playing ? "일시정지" : "재생")
+            if !inline {
+                Button { music.key("next") } label: {
+                    Image(systemName: "forward.fill").font(.title3)
+                        .frame(width: 36, height: 36).contentShape(Rectangle())
+                }
+                .padding(.leading, 8)
+                .accessibilityLabel("다음 곡")
             }
         }
-        .padding(.horizontal, 12)
+        .buttonStyle(.plain)
+        .foregroundStyle(.primary)
+        .padding(.leading, inline ? 15 : 16)
+        .padding(.trailing, inline ? 11 : 12)
     }
 
     private func idleRow(art: CGFloat) -> some View {
@@ -353,8 +408,10 @@ private struct MusicAccessoryBar: View {
                         .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                         .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 1) {
-                            Text(music.loadingPlay ? "로드 중…" : (music.now?.title ?? "")).font(.subheadline).lineLimit(1)
-                            if !music.loadingPlay {
+                            if music.loadingPlay {
+                                Text("로드 중…").font(.subheadline).lineLimit(1)
+                            } else {
+                                MarqueeText(text: music.now?.title ?? "", font: .subheadline)
                                 Text(music.now?.artistName ?? "").font(.footnote).foregroundStyle(.secondary).lineLimit(1)
                             }
                         }
@@ -383,7 +440,11 @@ private struct MusicAccessoryBar: View {
 
 struct MusicHomeTab: View {
     @ObservedObject private var music = LaptopMusic.shared
+    @ObservedObject private var store = MusicWebStore.shared
     @Environment(\.horizontalSizeClass) private var size
+    @State private var width: CGFloat = UIScreen.main.bounds.width
+    @State private var problem = ""
+    @State private var loading = false
     private var wide: Bool { size == .regular }
 
     private var recent: [LaptopMusic.Item] {
@@ -394,32 +455,72 @@ struct MusicHomeTab: View {
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
-                MusicShelfTitle(title: "최근 재생한 음악")
-                if recent.isEmpty {
-                    ProgressView().frame(maxWidth: .infinity).padding(.vertical, 40)
-                } else {
-                    MusicHScroll {
-                        ForEach(recent) { it in
-                            Button { music.playHistory(it) } label: {
-                                MusicCardLabel(title: it.t, sub: it.s, explicit: it.e == true, round: false, width: MusicMetrics.card(wide)) {
-                                    ZStack {
-                                        Color(.tertiarySystemFill)
-                                        if let a = it.a, let url = URL(string: a) { CoverImage(url: url) }
-                                    }
-                                }
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityHint("노트북에서 재생해요")
-                        }
+                if let p = store.home, let sections = p.sections, !sections.isEmpty {
+                    ForEach(Array(sections.enumerated()), id: \.offset) { _, s in
+                        MusicShelf(section: s, width: width)
                     }
+                } else if loading {
+                    ProgressView().frame(maxWidth: .infinity).padding(.top, 80)
+                } else {
+                    if !problem.isEmpty {
+                        MusicProblemRow(text: problem, busy: loading) { Task { await load(fresh: true) } }
+                            .padding(.horizontal, MusicMetrics.lead(wide))
+                            .padding(.top, 20)
+                    }
+                    historyShelf
                 }
                 Color.clear.frame(height: 24)
             }
+            .background(GeometryReader { g in
+                Color.clear.onAppear { width = g.size.width }.onChange(of: g.size.width) { width = $0 }
+            })
         }
         .navigationTitle("홈")
         .navigationBarTitleDisplayMode(.large)
         .modifier(MusicToast())
         .onAppear { music.loadHistory() }
+        .task { await load() }
+        .refreshable { await load(fresh: true) }
+    }
+
+    @ViewBuilder private var historyShelf: some View {
+        if !recent.isEmpty {
+            MusicShelfTitle(title: "최근 재생한 음악")
+            MusicHScroll {
+                ForEach(recent) { it in
+                    Button { music.playHistory(it) } label: {
+                        MusicCardLabel(title: it.t, sub: it.s, explicit: it.e == true, round: false, width: MusicMetrics.card(wide)) {
+                            ZStack {
+                                Color(.tertiarySystemFill)
+                                if let a = it.a, let url = URL(string: a) { CoverImage(url: url) }
+                            }
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("노트북에서 재생해요")
+                }
+            }
+        }
+    }
+
+    @MainActor private func load(fresh: Bool = false) async {
+        guard !loading else { return }
+        loading = store.home == nil
+        problem = ""
+        defer { loading = false }
+        do {
+            var p = try await store.loadHome(fresh: fresh)
+            if !p.ok { problem = p.note ?? "노트북 Apple Music 홈을 못 읽었어요"; return }
+            var tries = 0
+            while p.pending == true, tries < 10 {
+                tries += 1
+                try await Task.sleep(nanoseconds: 3_000_000_000)
+                p = try await store.loadHome(fresh: false, again: true)
+            }
+        } catch is CancellationError {
+        } catch {
+            if store.home == nil { problem = "노트북에 닿지 않아요. 같은 Wi-Fi인지 봐 주세요" }
+        }
     }
 }
 
@@ -644,7 +745,10 @@ struct MusicWebTap<L: View>: View {
             if let u = item.u, MusicWeb.opens(item.k) {
                 NavigationLink(destination: MusicWebPage(url: u, title: item.title)) { label() }
             } else {
-                Button { if let u = item.u { LaptopMusic.shared.playLink(u) } } label: { label() }
+                Button {
+                    if let u = item.u { LaptopMusic.shared.playLink(u) }
+                    else if let x = item.x { LaptopMusic.shared.homePlay(x) }
+                } label: { label() }
                     .accessibilityHint("노트북에서 재생해요")
             }
         }
@@ -720,6 +824,7 @@ struct MusicShelf: View {
     @ViewBuilder private var shelf: some View {
         switch section.k {
         case "hero": MusicHScroll { ForEach(Array(items.enumerated()), id: \.offset) { _, it in hero(it) } }
+        case "poster": MusicHScroll { ForEach(Array(items.enumerated()), id: \.offset) { i, it in poster(it, i) } }
         case "wide": MusicHScroll { ForEach(Array(items.enumerated()), id: \.offset) { _, it in card(it, ratio: 16 / 9) } }
         case "track": columns(rows: max(section.r ?? 4, 1)) { trackRow($0, last: $1) }
         case "episode": columns(rows: max(section.r ?? 2, 1)) { episodeRow($0, last: $1) }
@@ -750,6 +855,51 @@ struct MusicShelf: View {
             }
             .frame(width: w, alignment: .leading)
             .contentShape(Rectangle())
+        }
+    }
+
+    private static let posterColors: [(Color, Color)] = [
+        (Color(red: 0.96, green: 0.33, blue: 0.42), Color(red: 0.98, green: 0.55, blue: 0.45)),
+        (Color(red: 0.95, green: 0.52, blue: 0.13), Color(red: 0.99, green: 0.74, blue: 0.29)),
+        (Color(red: 0.45, green: 0.25, blue: 0.95), Color(red: 0.78, green: 0.33, blue: 0.85)),
+        (Color(red: 0.93, green: 0.22, blue: 0.16), Color(red: 0.99, green: 0.62, blue: 0.20)),
+        (Color(red: 0.13, green: 0.47, blue: 0.75), Color(red: 0.30, green: 0.78, blue: 0.80)),
+    ]
+
+    private func poster(_ it: MusicWeb.Item, _ i: Int) -> some View {
+        let w: CGFloat = wide ? 225 : min(225, (width - 40) * 0.66)
+        let h = w / 0.75
+        let pair = Self.posterColors[i % Self.posterColors.count]
+        return MusicWebTap(item: it) {
+            ZStack(alignment: .bottomLeading) {
+                if it.a != nil {
+                    MusicWebArt(item: it, w: h, h: h).frame(width: w, height: h).clipped()
+                } else {
+                    LinearGradient(colors: [pair.0, pair.1], startPoint: .bottomLeading, endPoint: .topTrailing)
+                }
+                LinearGradient(colors: [.clear, .black.opacity(0.6)], startPoint: .center, endPoint: .bottom)
+                VStack(alignment: .leading, spacing: 2) {
+                    if let hd = it.h, !hd.isEmpty {
+                        Text(hd).font(.caption).foregroundColor(.white.opacity(0.7)).lineLimit(1)
+                    }
+                    if !it.title.isEmpty {
+                        HStack(spacing: 4) {
+                            Text(it.title).font(.subheadline.weight(.semibold)).foregroundColor(.white).lineLimit(1)
+                            if it.e == true { MusicRow.explicitBadge }
+                        }
+                    }
+                    if !it.sub.isEmpty {
+                        Text(it.sub).font(.footnote).foregroundColor(.white.opacity(it.title.isEmpty ? 0.9 : 0.75))
+                            .lineLimit(it.title.isEmpty ? 3 : 1)
+                    }
+                }
+                .padding(14)
+            }
+            .frame(width: w, height: h)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.primary.opacity(0.08), lineWidth: 0.5))
+            .contentShape(Rectangle())
+            .accessibilityElement(children: .combine)
         }
     }
 
