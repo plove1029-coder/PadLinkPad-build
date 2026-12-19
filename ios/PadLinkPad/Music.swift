@@ -8,8 +8,14 @@ import SwiftUI
 final class LaptopMusic: ObservableObject {
     static let shared = LaptopMusic()
 
-    struct GoRequest: Equatable { let id = UUID(); let url: String; let title: String }
+    struct GoRequest: Equatable { let id = UUID(); let url: String; let title: String; var song: String? = nil }
     @Published var goRequest: GoRequest?
+
+    struct QueueToast: Equatable { let id = UUID(); let next: Bool }
+    @Published var queueToast: QueueToast?
+    private func toastQueued(_ next: Bool) {
+        DispatchQueue.main.async { self.queueToast = QueueToast(next: next) }
+    }
 
     struct Now: Decodable {
         var ok: Bool
@@ -31,7 +37,7 @@ final class LaptopMusic: ObservableObject {
         let t: String
         var s: String
         let k: String
-        let d: String?
+        var d: String?
         var a: String?
         let n: Int?
         let g: String?
@@ -592,6 +598,7 @@ final class LaptopMusic: ObservableObject {
     enum PlayHow: String { case now, next, last }
 
     func play(ctx: String, item: Item, how: PlayHow) {
+        if how != .now { toastQueued(how == .next) }
         request("PLAY \(ctx) \(item.i) \(how.rawValue) \(item.hint)", loading: how == .now, fail: "재생할 수 없음")
     }
 
@@ -599,8 +606,14 @@ final class LaptopMusic: ObservableObject {
         request("ALL \(ctx) \(shuffle ? "shuffle" : "play")", loading: true, fail: "재생할 수 없음")
     }
 
+    func queueAll(ctx: String, next: Bool) {
+        toastQueued(next)
+        request("ALL \(ctx) \(next ? "next" : "last")", loading: false, fail: "재생할 수 없음")
+    }
+
     func playLink(_ url: String, how: String = "now") {
-        request("LINK \(Self.b64(url))\(how == "now" ? "" : " \(how)")", loading: how == "now" || how == "shuffle", fail: "재생할 수 없음")
+        if how == "next" || how == "last" { toastQueued(how == "next") }
+        request("LINK \(Self.b64(url))\(how == "now" ? "" : " \(how)")", loading: how == "now" || how == "shuffle" || how == "station", fail: "재생할 수 없음")
     }
 
     func homePlay(_ key: String) {
@@ -612,6 +625,33 @@ final class LaptopMusic: ObservableObject {
     func addToLibrary(ctx: String) async -> Bool {
         do {
             let r = try await call("ADDLIB \(ctx)", AddReply.self)
+            if !r.ok { await MainActor.run { failure = r.note ?? "보관함에 추가할 수 없음" } }
+            return r.ok && r.added == true
+        } catch {
+            await MainActor.run { failure = "노트북에 닿지 않아요" }
+            return false
+        }
+    }
+
+    @discardableResult func linkAct(_ url: String, _ how: String, _ extra: String? = nil) async -> Bool {
+        do {
+            let r = try await call("LINK \(Self.b64(url)) \(how)" + (extra.map { " \(Self.b64($0))" } ?? ""), AddReply.self)
+            if !r.ok { await MainActor.run { failure = r.note ?? "할 수 없음" } }
+            return r.ok
+        } catch {
+            await MainActor.run { failure = "노트북에 닿지 않아요" }
+            return false
+        }
+    }
+
+    func ensureNav() async {
+        guard nav.isEmpty, let r = try? await call("LIB", Nav.self), r.ok else { return }
+        await MainActor.run { nav = r.items ?? [] }
+    }
+
+    func addLink(_ url: String) async -> Bool {
+        do {
+            let r = try await call("LINK \(Self.b64(url)) add", AddReply.self)
             if !r.ok { await MainActor.run { failure = r.note ?? "보관함에 추가할 수 없음" } }
             return r.ok && r.added == true
         } catch {
@@ -701,8 +741,9 @@ struct MusicCard: View {
             Divider()
             Button { showMusic = true } label: {
                 HStack(spacing: 12) {
-                    AppleMusicMark().frame(minWidth: 28).accessibilityHidden(true)
-                    Text("Apple Music").font(.subheadline)
+                    Image("AppleMusicWordmark").resizable().scaledToFit().frame(height: 15)
+                        .foregroundStyle(.primary)
+                        .accessibilityLabel("Apple Music")
                     Spacer(minLength: 8)
                     Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary).accessibilityHidden(true)
                 }
@@ -1779,7 +1820,8 @@ struct MusicPlayer: View {
                 actBusy = nil
                 if what == "link", let s = r?.link, let u = URL(string: s) { shareURL = u; return }
                 if what == "album" || what == "artist", r?.ok == true, let s = r?.link {
-                    music.goRequest = LaptopMusic.GoRequest(url: s, title: what == "album" ? (music.now?.albumName ?? "") : (music.now?.artistName ?? ""))
+                    music.goRequest = LaptopMusic.GoRequest(url: s, title: what == "album" ? (music.now?.albumName ?? "") : (music.now?.artistName ?? ""),
+                                                            song: what == "album" ? music.now?.title : nil)
                     close(true)
                     return
                 }
@@ -2153,6 +2195,10 @@ struct MarqueeText: View {
 struct MusicRow: View {
     let item: LaptopMusic.Item
     var numbered = false
+    var padList = false
+
+    private var artSize: CGFloat { padList ? 48 : Self.art }
+    private var subText: String { padList ? (item.s.components(separatedBy: " · ").first ?? item.s) : item.s }
 
     private var symbol: String {
         switch item.k {
@@ -2185,7 +2231,7 @@ struct MusicRow: View {
                             Image(systemName: symbol).font(.title3).foregroundStyle(.secondary)
                         }
                     }
-                    .frame(width: Self.art, height: Self.art)
+                    .frame(width: artSize, height: artSize)
                     if item.k == "artist" {
                         cover.clipShape(Circle()).overlay(Circle().strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.5))
                     } else {
@@ -2197,19 +2243,20 @@ struct MusicRow: View {
             .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
-                    Text(item.t).font(numbered ? .callout : .subheadline).lineLimit(1)
+                    Text(item.t).font(numbered || padList ? .callout : .subheadline).lineLimit(1)
                     if item.e == true { Self.badge(numbered ? 10.3 : 11.3) }
                 }
-                if !item.s.isEmpty {
-                    Text(item.s).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+                if !subText.isEmpty {
+                    Text(subText).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
                 }
             }
-            .separatorFromHere()
+            .modifier(SeparatorStart(here: !padList))
             Spacer(minLength: 8)
             if let d = item.d, !d.isEmpty, !(numbered && sizeClass != .regular) {
                 Text(d).font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
             }
         }
+        .modifier(SeparatorStart(here: padList))
         .accessibilityElement(children: .combine)
     }
 
@@ -2230,6 +2277,13 @@ struct MusicRow: View {
     }
 }
 
+struct SeparatorStart: ViewModifier {
+    let here: Bool
+    @ViewBuilder func body(content: Content) -> some View {
+        if here { content.separatorFromHere() } else { content }
+    }
+}
+
 struct MusicRowInsets: ViewModifier {
     var vertical: CGFloat = 10
     @Environment(\.horizontalSizeClass) private var size
@@ -2245,8 +2299,8 @@ struct MusicRowInsets: ViewModifier {
 
 struct MusicTrailing {
     static var dots: some View { dotsBox(height: 44) }
-    static func dotsBox(height: CGFloat) -> some View {
-        Image(systemName: "ellipsis").font(.body.weight(.semibold)).foregroundColor(.primary)
+    static func dotsBox(height: CGFloat, color: Color = .primary) -> some View {
+        Image(systemName: "ellipsis").font(.body.weight(.semibold)).foregroundColor(color)
             .frame(width: 44, height: height).contentShape(Rectangle())
     }
     static var chevron: some View {
@@ -2282,6 +2336,7 @@ struct MusicItems: View {
     var onPick: ((LaptopMusic.Item) -> Void)? = nil
     var rowBackground: Color? = nil
     var hideLastLine = false
+    var padList = false
     @ObservedObject var music = LaptopMusic.shared
     @Environment(\.horizontalSizeClass) private var sizeClass
 
@@ -2295,20 +2350,23 @@ struct MusicItems: View {
             if item.k == "song" {
                 HStack(spacing: 12) {
                     Button { act(item,.now) } label: {
-                        MusicRow(item: item, numbered: numbered && item.n != nil).contentShape(Rectangle())
+                        MusicRow(item: item, numbered: numbered && item.n != nil, padList: padList).contentShape(Rectangle())
                     }
                         .buttonStyle(.plain)
                         .accessibilityHint("노트북에서 재생해요")
-                    Menu { queueButtons(item) } label: { MusicTrailing.dotsBox(height: numbered ? 40 : 44) }
+                    Menu { queueButtons(item) } label: {
+                        MusicTrailing.dotsBox(height: numbered ? 40 : 44, color: padList ? Color.white.opacity(0.63) : .primary)
+                    }
                     .buttonStyle(.borderless)
-                    .tint(.primary)
+                    .tint(padList ? Color.white.opacity(0.63) : .primary)
                     .accessibilityLabel("\(item.t) 더 보기")
                 }
-                    .separatorEnd(inset: numbered && sizeClass != .regular ? 10 : 0)
-                    .modifier(MusicRowInsets(vertical: numbered && item.n != nil ? 8 : 10))
+                    .separatorEnd(inset: padList ? 8 : numbered && sizeClass != .regular ? 10 : 0)
+                    .modifier(MusicRowInsets(vertical: padList ? 4 : numbered && item.n != nil ? 8 : 10))
+                    .listRowSeparatorTint(padList ? Color.white.opacity(0.15) : nil)
                     .listRowBackground(rowBackground)
                     .listRowSeparator(hideLastLine && item.id == items.last?.id ? .hidden : .automatic, edges: .bottom)
-                    .listRowSeparator(numbered && item.id == items.first?.id ? .hidden : .automatic, edges: .top)
+                    .listRowSeparator((numbered || padList) && item.id == items.first?.id ? .hidden : .automatic, edges: .top)
                     .swipeActions(edge: .trailing) {
                         Button { act(item,.last) } label: { Label("이 다음에 재생", systemImage: "text.line.last.and.arrowtriangle.forward") }
                             .tint(.orange)
@@ -2337,7 +2395,7 @@ struct MusicItems: View {
 
     @ViewBuilder private func queueButtons(_ item: LaptopMusic.Item) -> some View {
         Button { act(item,.next) } label: { Label("바로 다음에 재생", systemImage: "text.line.first.and.arrowtriangle.forward") }
-        Button { act(item,.last) } label: { Label("이 다음에 재생", systemImage: "text.line.last.and.arrowtriangle.forward") }
+        Button { act(item,.last) } label: { QueueLastLabel() }
     }
 }
 
@@ -2437,9 +2495,15 @@ struct MusicToast: ViewModifier {
     private var state: String { music.now?.state ?? "none" }
     private var hasTrack: Bool { state == "playing" || state == "paused" || music.loadingPlay }
 
+    @Environment(\.horizontalSizeClass) private var size
+
     func body(content: Content) -> some View {
         content.safeAreaInset(edge: .bottom) {
-            if hasTrack && !accessory { miniBar.padding(.bottom, 8) }
+            if hasTrack && size == .regular { PadMiniPlayer { MusicPlayer.startPane = $0; showPlayer = true }.padding(.bottom, 3.5) }
+            else if hasTrack && !accessory { miniBar.padding(.bottom, 8) }
+        }
+        .overlay(alignment: .bottom) {
+            QueueToastView().padding(.bottom, 157).ignoresSafeArea(edges: .bottom)
         }
         .alert(music.failure ?? "", isPresented: Binding(get: { music.failure != nil }, set: { if !$0 { music.failure = nil } })) {
             Button("확인", role: .cancel) {}
@@ -2456,6 +2520,123 @@ struct MusicToast: ViewModifier {
         .shadow(color: .black.opacity(0.12), radius: 10, y: 4)
         .padding(.horizontal, 20)
         .frame(maxWidth: 688)
+    }
+}
+
+struct QueueLastLabel: View {
+    @ObservedObject var music = LaptopMusic.shared
+    var body: some View {
+        let album = music.now?.albumName ?? ""
+        Label {
+            Text(album.isEmpty ? "이 다음에 재생" : "이 다음에 재생:")
+            if !album.isEmpty { Text(album) }
+        } icon: {
+            Image(systemName: "text.line.last.and.arrowtriangle.forward")
+        }
+    }
+}
+
+struct QueueToastView: View {
+    @ObservedObject var music = LaptopMusic.shared
+    @Environment(\.colorScheme) private var scheme
+    @State private var shown: LaptopMusic.QueueToast?
+
+    var body: some View {
+        Group {
+            if let t = shown {
+                HStack(spacing: 9.3) {
+                    Image(systemName: t.next ? "text.line.first.and.arrowtriangle.forward" : "text.line.last.and.arrowtriangle.forward")
+                        .font(.system(size: 16, weight: .semibold))
+                    Text(t.next ? "바로 다음에 재생" : "대기 목록에 추가됨").font(.subheadline.weight(.semibold))
+                }
+                .foregroundColor(scheme == .dark ? .white : .primary)
+                .padding(.leading, 9.7).padding(.trailing, 13.3)
+                .frame(height: 54)
+                .background(RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(scheme == .dark ? Color(white: 50 / 255).opacity(0.62) : Color(white: 0.94).opacity(0.95)))
+                .transition(.opacity)
+                .accessibilityElement(children: .combine)
+            }
+        }
+        .animation(.easeInOut(duration: 0.2), value: shown)
+        .allowsHitTesting(false)
+        .onChange(of: music.queueToast) { t in
+            guard let t else { return }
+            shown = t
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { if shown == t { shown = nil } }
+        }
+    }
+}
+
+struct PadMiniPlayer: View {
+    let open: (String?) -> Void
+    @ObservedObject private var music = LaptopMusic.shared
+
+    private var playing: Bool { music.now?.state == "playing" }
+
+    private func key(_ symbol: String, _ label: String, size: CGFloat, weight: Font.Weight = .regular,
+                     dim: Bool = false, width: CGFloat, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.system(size: size, weight: weight))
+                .foregroundColor(dim ? Color.white.opacity(0.4) : .white)
+                .frame(width: width, height: 58).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+    }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            key("shuffle", "임의 재생", size: 17, dim: !music.shuffle, width: 36) { music.toggleShuffle() }
+                .accessibilityValue(music.shuffle ? "켬" : "끔")
+            key("backward.fill", "이전 곡", size: 24, weight: .semibold, width: 52) { music.key("prev") }
+            key(playing ? "pause.fill" : "play.fill", playing ? "일시정지" : "재생", size: 40, width: 40) { music.key("toggle") }
+            key("forward.fill", "다음 곡", size: 24, weight: .semibold, width: 46) { music.key("next") }
+            key(music.repeatMode == "one" ? "repeat.1" : "repeat", "반복", size: 17, dim: music.repeatMode == "off", width: 42) { music.cycleRepeat() }
+            HStack(spacing: 9) {
+                ZStack {
+                    Color.white.opacity(0.1)
+                    if let img = music.art, !music.loadingPlay { Image(uiImage: img).resizable().scaledToFill() }
+                }
+                .frame(width: 46, height: 46)
+                .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(Color.white.opacity(0.15), lineWidth: 0.5))
+                .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 1) {
+                    if music.loadingPlay {
+                        Text("로드 중…").font(.subheadline).lineLimit(1)
+                    } else {
+                        MarqueeText(text: music.now?.title ?? "", font: .subheadline)
+                        Text(music.now?.artistName ?? "").font(.subheadline).foregroundColor(Color.white.opacity(0.6)).lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 8)
+            }
+            .padding(.leading, 7)
+            .contentShape(Rectangle())
+            .onTapGesture { open(nil) }
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityHint("크게 열어요")
+            key("ellipsis", "더 보기", size: 22, weight: .semibold, width: 48) { open(nil) }
+            key("quote.bubble", "가사", size: 22, weight: .semibold, width: 48) { open("lyrics") }
+            key("list.bullet", "재생 대기", size: 22, weight: .semibold, width: 48) { open("queue") }
+        }
+        .foregroundColor(.white)
+        .frame(height: 58)
+        .background {
+            ZStack {
+                Rectangle().fill(.ultraThinMaterial)
+                Color.white.opacity(0.13)
+            }
+            .clipShape(Capsule())
+        }
+        .overlay(Capsule().strokeBorder(LinearGradient(colors: [Color.white.opacity(0.3), Color.white.opacity(0.06)],
+                                                       startPoint: .top, endPoint: .bottom), lineWidth: 1))
+        .shadow(color: .black.opacity(0.25), radius: 12, y: 4)
+        .environment(\.colorScheme, .dark)
+        .frame(maxWidth: 660)
+        .padding(.horizontal, 20)
     }
 }
 
@@ -2555,7 +2736,7 @@ struct MusicBrowser: View {
 
     @ViewBuilder private func recentMenu(_ p: RecentPick) -> some View {
         Button { redo(p, .next) } label: { Label("바로 다음에 재생", systemImage: "text.line.first.and.arrowtriangle.forward") }
-        Button { redo(p, .last) } label: { Label("이 다음에 재생", systemImage: "text.line.last.and.arrowtriangle.forward") }
+        Button { redo(p, .last) } label: { QueueLastLabel() }
     }
 
     private func recentCard(_ p: RecentPick) -> some View {
@@ -2846,8 +3027,19 @@ struct MusicPageView: View {
     @Environment(\.colorScheme) private var scheme
     private var wide: Bool { sizeClass == .regular }
 
-    private var deep: Color? { scheme == .dark && !wide ? MusicWeb.deep(web?.head?.c) : nil }
-    private var deepTop: Color? { scheme == .dark && !wide ? MusicWeb.deepTop(web?.head?.c) : nil }
+    @State private var coverHex: String?
+    @State private var localName: String?
+    @State private var localAuthor: String?
+    @State private var localShare: URL?
+    private var deep: Color? {
+        guard scheme == .dark else { return nil }
+        return wide ? MusicWeb.padDeep(web?.head?.c ?? coverHex) : MusicWeb.deep(web?.head?.c)
+    }
+    private var deepTop: Color? {
+        guard scheme == .dark else { return nil }
+        return wide ? MusicWeb.padDeep(web?.head?.c ?? coverHex) : MusicWeb.deepTop(web?.head?.c)
+    }
+    private var padList: Bool { wide && page?.head?.k == "playlist" }
     private var related: [MusicWeb.Section] { (web?.sections ?? []).filter { $0.k != "list" && !$0.items.isEmpty } }
     private var shownItems: [LaptopMusic.Item] {
         guard page?.head?.k == "album", let list = web?.sections?.first(where: { $0.k == "list" }) else { return items }
@@ -2910,7 +3102,7 @@ struct MusicPageView: View {
                     .background(NavigationLink(destination: gridDestination, isActive: $gridGo) { EmptyView() }.hidden())
                 } else {
                     MusicItems(ctx: page?.ctx ?? "", items: shownItems, numbered: page?.head?.k == "album",
-                               rowBackground: deepTop.map { _ in Color.clear }, hideLastLine: !footer.isEmpty && end)
+                               rowBackground: deepTop.map { _ in Color.clear }, hideLastLine: !footer.isEmpty && end, padList: padList)
                 }
                 if page != nil && !end && problem.isEmpty {
                     HStack(spacing: 12) {
@@ -2956,7 +3148,7 @@ struct MusicPageView: View {
         }
         .listStyle(.plain)
         .hideListBackground(deepTop != nil)
-        .background((deepTop ?? Color.clear).ignoresSafeArea())
+        .background((deepTop ?? Color.clear).ignoresSafeArea().modifier(SidebarExtend(on: padList)))
         .sheet(item: Binding(get: { shareURL.map { ShareItem(url: $0) } }, set: { if $0 == nil { shareURL = nil } })) { s in
             ShareSheet(items: [s.url])
         }
@@ -2971,9 +3163,27 @@ struct MusicPageView: View {
                 if let u = webURL, let url = URL(string: u) {
                     Button { shareURL = url } label: { Image(systemName: "square.and.arrow.up") }
                         .accessibilityLabel("공유")
+                    if ["album", "playlist"].contains(page?.head?.k ?? "") {
+                        MusicListMore(url: u, share: { shareURL = url },
+                                      tracks: web?.sections?.first { $0.k == "list" }?.items ?? [], albumArtist: web?.head?.s)
+                    }
+                } else if padList, let p = page {
+                    if let url = localShare {
+                        Button { shareURL = url } label: { Image(systemName: "square.and.arrow.up") }
+                            .accessibilityLabel("공유")
+                    }
+                    Menu {
+                        Button { music.queueAll(ctx: p.ctx ?? "", next: true) } label: { Label("바로 다음에 재생", systemImage: "text.line.first.and.arrowtriangle.forward") }
+                        Button { music.queueAll(ctx: p.ctx ?? "", next: false) } label: { Label("이 다음에 재생", systemImage: "text.line.last.and.arrowtriangle.forward") }
+                    } label: { Image(systemName: "ellipsis") }
+                    .accessibilityLabel("더 보기")
                 }
             }
         }
+        .onAppear { if padList { MusicTint.shared.sidebar = deep } }
+        .onChange(of: coverHex) { _ in if padList { MusicTint.shared.sidebar = deep } }
+        .onChange(of: page?.ctx) { _ in if padList { MusicTint.shared.sidebar = deep } }
+        .onDisappear { if padList { MusicTint.shared.sidebar = nil } }
         .navigationTitle(page?.head == nil ? title : "")
         .navigationBarTitleDisplayMode(.inline)
         .modifier(MusicToast())
@@ -2991,7 +3201,7 @@ struct MusicPageView: View {
         }
         do {
             let r = try await music.call(cmd, LaptopMusic.Page.self)
-            if r.ok { page = r; items = r.items ?? [] } else { problem = r.note ?? "못 열었어요" }
+            if r.ok { page = r; items = r.items ?? []; Task { await applyLocal() } } else { problem = r.note ?? "못 열었어요" }
         } catch {
             problem = "노트북에 닿지 않아요. 같은 Wi-Fi인지 봐 주세요"
         }
@@ -3002,11 +3212,33 @@ struct MusicPageView: View {
         guard let ctx = page?.ctx,
               let r = try? await music.call("PAGEART \(ctx)", LaptopMusic.PageArt.self), r.ok else { return }
         if let c = r.cover { cover = URL(string: c) }
+        if coverHex == nil, wide, let u = cover, let res = try? await URLSession.shared.data(from: u), let img = UIImage(data: res.0) {
+            coverHex = MusicWeb.averageHex(img)
+        }
         for row in r.items ?? [] { rowArt[row.i] = row.a }
         items = items.map { var x = $0; if x.a == nil { x.a = rowArt[x.i] }; return x }
         if web == nil, let u = r.url {
             webURL = u
             if let w = try? await MusicWebStore.shared.page(u), w.ok { web = w }
+        }
+    }
+
+    private func applyLocal() async {
+        guard padList else { return }
+        await MusicLocal.shared.load()
+        guard let p = MusicLocal.shared.playlist(page?.head?.t ?? title) else { return }
+        localName = p.name
+        localAuthor = p.authorDisplayName.flatMap { $0.isEmpty ? nil : $0 }
+        if let g = p.cloudGlobalID, !g.isEmpty { localShare = URL(string: "https://music.apple.com/kr/playlist/\(g)") }
+        let done = await MusicLocal.enrich(items, with: p)
+        var byID: [Int: LaptopMusic.Item] = [:]
+        for x in done { byID[x.i] = x }
+        items = items.map { x in
+            guard let y = byID[x.i] else { return x }
+            var z = x
+            if y.d != x.d { z.d = y.d }
+            if let a = y.a, a.hasPrefix("data:") { z.a = a }
+            return z
         }
     }
 
@@ -3019,7 +3251,7 @@ struct MusicPageView: View {
             if r.ok {
                 items += r.items ?? []
                 end = r.end ?? true
-                if page?.head?.k == "playlist" { Task { await loadArt() } }
+                if page?.head?.k == "playlist" { Task { await loadArt(); await applyLocal() } }
             } else { problem = r.note ?? "더 못 불러왔어요" }
         } catch {
             problem = "노트북에 닿지 않아요"
@@ -3027,7 +3259,7 @@ struct MusicPageView: View {
     }
 
     @ViewBuilder private func header(_ p: LaptopMusic.Page, _ h: LaptopMusic.Head) -> some View {
-        MusicHeader(kind: h.k, title: h.t, sub: web?.head?.s ?? h.s, meta: h.m, cover: cover, playable: p.all == true,
+        MusicHeader(kind: h.k, title: localName ?? h.t, sub: web?.head?.s ?? localAuthor ?? h.s, meta: h.m, cover: cover, playable: p.all == true,
                     badge: web?.head?.b, ink: deep,
                     add: { await music.addToLibrary(ctx: p.ctx ?? "") },
                     play: { music.playAll(ctx: p.ctx ?? "", shuffle: false) },
