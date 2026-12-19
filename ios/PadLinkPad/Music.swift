@@ -737,6 +737,8 @@ struct MusicCard: View {
                     Text("노트북 Apple Music을 여기서 고르고 틀어요")
                 }
             }
+            .padding(.top, -13)
+            .padding(.bottom, -11)
             Divider()
             if hasTrack {
                 NowPlayingRow(art: 28) { musicWithPlayer = true; showMusic = true }

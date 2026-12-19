@@ -29,6 +29,13 @@ struct PlayerPresenter: UIViewRepresentable {
             DispatchQueue.main.async { [weak anchor] in
                 guard c.host == nil, c.shown?.wrappedValue == true, var top = anchor?.window?.rootViewController else { return }
                 while let next = top.presentedViewController, !next.isBeingDismissed { top = next }
+                if let tc = top.transitionCoordinator ?? (top.isBeingPresented ? top.presentingViewController?.transitionCoordinator : nil) {
+                    tc.animate(alongsideTransition: nil) { [weak anchor] _ in
+                        guard let anchor else { return }
+                        self.updateUIView(anchor, context: context)
+                    }
+                    return
+                }
                 let host = PlayerHost(rootView: root)
                 host.onEscape = { [weak c] in c?.close(true) }
                 host.modalPresentationStyle = .overFullScreen

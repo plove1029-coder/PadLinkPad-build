@@ -319,6 +319,7 @@ struct MusicRoot: View {
     enum Pick: Hashable { case home, new, radio, library, search, nav(String, String) }
     var startWithPlayer = false
     @State private var pick: Pick = .home
+    @State private var started = false
     @State private var showPlayer = false
     @ObservedObject private var music = LaptopMusic.shared
     @Environment(\.dismiss) private var dismiss
@@ -337,7 +338,10 @@ struct MusicRoot: View {
         .onChange(of: music.goRequest) { r in if r != nil, case .nav = pick { pick = .home } }
         .onAppear {
             music.watch(true)
-            if startWithPlayer { DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { open(nil) } }
+            if startWithPlayer, !started {
+                started = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { open(nil) }
+            }
         }
         .onDisappear { music.watch(false) }
     }
@@ -597,11 +601,8 @@ private struct MusicAccessoryBar: View {
                     } else if music.loadingPlay {
                         Text("로드 중…").font(Self.appFont(.subheadline, .semibold)).lineLimit(1)
                     } else {
-                        if inline {
-                            MarqueeText(text: music.now?.title ?? "", font: Self.appFont(.subheadline, .semibold))
-                        } else {
-                            Text(music.now?.title ?? "").font(Self.appFont(.subheadline, .semibold)).lineLimit(1)
-                        }
+                        MarqueeText(text: music.now?.title ?? "", font: Self.appFont(.subheadline, .semibold))
+                            .id(inline)
                         Text(music.now?.artistName ?? "").font(Self.appFont(.caption1, .regular)).foregroundStyle(.secondary).lineLimit(1)
                     }
                 }
