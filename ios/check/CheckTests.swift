@@ -10,7 +10,6 @@ final class CheckTests: XCTestCase {
 
     override func setUp() {
         continueAfterFailure = true
-        if name.contains("Lab") { return }
         order("reset")
         app.launchArguments = ["-onboarded", "YES", "-AppleLanguages", "(ko)", "-AppleLocale", "ko_KR"]
         if !name.contains("Home") { app.launchArguments += ["-pipOff", "YES"] }
@@ -118,32 +117,28 @@ final class CheckTests: XCTestCase {
         check(close.waitForExistence(timeout: 8), "음악: 큰 플레이어가 열림")
         sleep(2)
         shot("player")
-        let words = app.buttons["가사"].firstMatch
-        if words.exists, words.isHittable { words.tap(); sleep(3); shot("player-lyrics") } else { info("음악: 가사 단추를 못 찾음") }
-        let pause = app.buttons["일시정지"].firstMatch
-        if pause.exists, pause.isHittable {
-            pause.tap()
-            sleep(2)
+        guard close.exists else { return }
+        if tapInPlayer("가사") {
+            sleep(3)
+            check(app.buttons["가사 닫기"].exists, "음악: 가사를 누르면 가사가 켜짐")
+            shot("player-lyrics")
+        }
+        if tapInPlayer("일시정지") {
+            for _ in 0..<30 where playing() != "paused" { usleep(100_000) }
             check(playing() == "paused", "음악: 일시정지를 누르면 노트북이 멈춤")
-        } else { info("음악: 일시정지 단추를 못 찾음") }
-    }
-
-    func test6Lab() {
-        let lab = XCUIApplication(bundleIdentifier: "com.plove.padlink.lab")
-        lab.launch()
-        for speed in [80.0, 80, 80, 200, 200, 200, 400, 400, 400, 800, 800, 800] {
-            lab.buttons["다시"].tap()
-            for n in ["A", "B", "C", "D"] {
-                let s = lab.sliders[n], o = s.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5))
-                o.withOffset(CGVector(dx: knob(s, 20), dy: 0)).press(forDuration: 0.1, thenDragTo: o.withOffset(CGVector(dx: knob(s, 70), dy: 0)),
-                                                                     withVelocity: XCUIGestureVelocity(rawValue: speed), thenHoldForDuration: 0.3)
-            }
-            sleep(1)
-            let got = lab.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "값")).firstMatch.label
-            info("실험 20 → 70, 초당 \(Int(speed))pt: \(got) (막대 폭 \(Int(lab.sliders["A"].frame.width)))")
+            sleep(3)
+            shot("player-paused")
         }
     }
 
+
+    private func tapInPlayer(_ label: String) -> Bool {
+        let all = app.buttons.matching(NSPredicate(format: "label == %@", label)).allElementsBoundByIndex.map(\.frame)
+        info("음악: 「\(label)」 단추 \(all.count)개 " + all.map { "\(Int($0.width))×\(Int($0.height)) 자리 \(Int($0.midX)),\(Int($0.midY))" }.joined(separator: " · "))
+        guard let f = all.max(by: { $0.height < $1.height }), !f.isEmpty else { check(false, "음악: 큰 플레이어에 \(label) 단추가 있음"); return false }
+        app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: f.midX, dy: f.midY)).tap()
+        return true
+    }
 
     private func openMixer() -> Bool {
         let row = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "볼륨 믹서")).firstMatch

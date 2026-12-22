@@ -1621,33 +1621,9 @@ struct MusicHeader: View {
                 art.frame(width: 300, height: 300)
                 VStack(alignment: .leading, spacing: -2) {
                     Spacer(minLength: 0)
-                    Text(title).font(.title2.weight(.bold)).lineLimit(2)
-                    if !sub.isEmpty { Text(sub).font(.title2).foregroundStyle(kind == "album" ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary)).lineLimit(1) }
-                    if !meta.isEmpty || badgeText != nil { metaLine.font(.subheadline).foregroundColor(.secondary).lineLimit(2).padding(.top, 6) }
+                    padText
                     Spacer(minLength: 0)
-                    if playable {
-                        HStack(spacing: 14) {
-                            if canShuffle {
-                                Button(action: shuffle) {
-                                    Image(systemName: "shuffle").font(.system(size: 18, weight: .semibold)).foregroundColor(.primary)
-                                        .frame(width: 48, height: 48).contentShape(Circle())
-                                }
-                                .buttonStyle(.plain)
-                                .modifier(RoundBack(on: ink != nil))
-                                .accessibilityLabel("임의 재생")
-                            }
-                            Button(action: play) {
-                                HStack(spacing: 7.5) {
-                                    Image(systemName: "play.fill").font(.system(size: 14, weight: .bold))
-                                    Text("재생").font(.headline)
-                                }
-                                .foregroundColor(ink ?? .black)
-                                .frame(width: 160, height: 48)
-                                .background(Color.white, in: Capsule())
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
+                    if playable { padButtons }
                 }
                 .frame(height: 300)
                 Spacer(minLength: 0)
@@ -1659,6 +1635,38 @@ struct MusicHeader: View {
         .padding(.horizontal, MusicMetrics.lead(true))
         .padding(.top, 14)
         .padding(.bottom, kind == "playlist" ? 0 : 24)
+    }
+
+    @ViewBuilder private var padText: some View {
+        Text(title).font(.title2.weight(.bold)).lineLimit(2)
+        if !sub.isEmpty { Text(sub).font(.title2).foregroundStyle(padSubStyle).lineLimit(1) }
+        if !meta.isEmpty || badgeText != nil { metaLine.font(.subheadline).foregroundColor(.secondary).lineLimit(2).padding(.top, 6) }
+    }
+
+    private var padSubStyle: AnyShapeStyle { kind == "album" ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary) }
+
+    private var padButtons: some View {
+        HStack(spacing: 14) {
+            if canShuffle {
+                Button(action: shuffle) {
+                    Image(systemName: "shuffle").font(.system(size: 18, weight: .semibold)).foregroundColor(.primary)
+                        .frame(width: 48, height: 48).contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .modifier(RoundBack(on: ink != nil))
+                .accessibilityLabel("임의 재생")
+            }
+            Button(action: play) {
+                HStack(spacing: 7.5) {
+                    Image(systemName: "play.fill").font(.system(size: 14, weight: .bold))
+                    Text("재생").font(.headline)
+                }
+                .foregroundColor(ink ?? .black)
+                .frame(width: 160, height: 48)
+                .background(Color.white, in: Capsule())
+            }
+            .buttonStyle(.plain)
+        }
     }
 
     private var badgeText: Text? {

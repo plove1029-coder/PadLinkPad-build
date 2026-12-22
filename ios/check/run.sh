@@ -19,13 +19,10 @@ if [ "$WHAT" = compile ]; then
   exit 0
 fi
 
-ONLY="-skip-testing:PadLinkPadCheck/CheckTests/test6Lab"
 case "$WHAT" in
   phone) TYPE="iPhone 13 Pro" ;;
   se) TYPE="iPhone SE (3rd generation)" ;;
   pad) TYPE="iPad Pro (12.9-inch) (5th generation)" ;;
-  lab) TYPE="iPhone 13 Pro"; ONLY="-only-testing:PadLinkPadCheck/CheckTests/test6Lab" ;;
-  labpad) TYPE="iPad Pro (12.9-inch) (5th generation)"; ONLY="-only-testing:PadLinkPadCheck/CheckTests/test6Lab" ;;
 esac
 
 RT=$(xcrun simctl list runtimes -j | python3 -c '
@@ -47,13 +44,12 @@ echo "컴파일·켜기 ${SECONDS}초"
 xcrun simctl ui "$ID" appearance dark
 xcrun simctl status_bar "$ID" override --time 9:41 --batteryState charged --batteryLevel 100 --wifiBars 3
 xcrun simctl install "$ID" ../build/Build/Products/Debug-iphonesimulator/PadLinkPad.app
-xcrun simctl install "$ID" ../build/Build/Products/Debug-iphonesimulator/SliderLab.app
 xcrun simctl privacy "$ID" grant all com.plove.padlink
 python3 check/fake_laptop.py "$OUT" > "$OUT/fake.log" 2>&1 &
 FAKE=$!
 START=$(date "+%Y-%m-%d %H:%M:%S")
 TEST_RUNNER_CHECK_DIR="$OUT" TEST_RUNNER_CHECK_DEVICE="$WHAT" xcodebuild -project PadLinkPad.xcodeproj -scheme PadLinkPadCheck \
-  -destination "id=$ID" -derivedDataPath ../build "$ONLY" test-without-building > "$OUT/test.log" 2>&1
+  -destination "id=$ID" -derivedDataPath ../build test-without-building > "$OUT/test.log" 2>&1
 grep -E "Test Case.*(passed|failed)|error:|crash" "$OUT/test.log" | cut -c1-240 | head -40
 echo "시험까지 ${SECONDS}초"
 xcrun simctl spawn "$ID" log show --style compact --start "$START" \
