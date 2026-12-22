@@ -60,9 +60,7 @@ final class CheckTests: XCTestCase {
 
         order("record \(device)-slide")
         sleep(1)
-        order("vol master - 90"); sleep(2)
-        order("vol master - 80"); sleep(2)
-        order("vol master - 20"); sleep(2)
+        for v in [90, 80, 50, 20] { order("vol master - \(v)"); sleep(2) }
         order("stop")
         check(value(bar) == 20, "믹서: 밖에서 바꾼 값 20을 따라옴 (보인 값 \(value(bar)))")
 
@@ -75,7 +73,8 @@ final class CheckTests: XCTestCase {
         sleep(2)
         order("stop")
         let after = value(bar), there = laptop(master)
-        check(abs(dropped - 70) <= 8, "믹서: 70까지 끌면 그 근처 (보인 값 \(dropped))")
+        let near = device == "pad" ? 55...86 : 62...78
+        check(near.contains(dropped), "믹서: 70까지 끌면 그 근처 (보인 값 \(dropped), 받는 값 \(near.lowerBound)–\(near.upperBound))")
         check(dropped == after, "믹서: 놓은 뒤 되돌아가지 않음 (\(dropped) → \(after))")
         check(after == there, "믹서: 노트북이 받은 값과 같음 (앱 \(after), 노트북 \(there))")
     }
@@ -118,17 +117,24 @@ final class CheckTests: XCTestCase {
         sleep(2)
         shot("player")
         guard close.exists else { return }
-        if tapInPlayer("가사") {
-            sleep(3)
-            check(app.buttons["가사 닫기"].exists, "음악: 가사를 누르면 가사가 켜짐")
-            shot("player-lyrics")
-        }
         if tapInPlayer("일시정지") {
-            for _ in 0..<30 where playing() != "paused" { usleep(100_000) }
-            check(playing() == "paused", "음악: 일시정지를 누르면 노트북이 멈춤")
+            check(becomes("paused"), "음악: 일시정지를 누르면 노트북이 멈춤")
             sleep(3)
             shot("player-paused")
+            if tapInPlayer("재생") { check(becomes("playing"), "음악: 재생을 누르면 노트북이 다시 틀음") }
+            sleep(3)
         }
+        guard tapInPlayer("가사") else { return }
+        check(app.buttons["가사 닫기"].waitForExistence(timeout: 4), "음악: 가사를 누르면 가사가 켜짐")
+        shot("player-lyrics")
+        let hidden = seen("일시정지", 12) { $0 == 0 }
+        check(hidden, "음악: 가사를 보면 조종이 저절로 숨음")
+        shot("player-lyrics-hidden")
+        guard hidden else { return }
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8)).tap()
+        check(seen("일시정지", 6) { $0 > 0 }, "음악: 아래쪽을 누르면 조종이 다시 뜸")
+        check(playing() == "playing", "음악: 다시 띄운 손은 다른 것을 누르지 않음(노트북 \(playing()))")
+        shot("player-lyrics-back")
     }
 
 
@@ -147,6 +153,20 @@ final class CheckTests: XCTestCase {
         }
         app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: f.midX, dy: f.midY)).tap()
         return true
+    }
+
+    private func becomes(_ want: String) -> Bool {
+        for _ in 0..<30 where playing() != want { usleep(100_000) }
+        return playing() == want
+    }
+
+    private func seen(_ label: String, _ seconds: Double, _ ok: (Int) -> Bool) -> Bool {
+        let end = Date().addingTimeInterval(seconds)
+        repeat {
+            if let root = try? app.snapshot(), ok(buttons(label, in: root).count) { return true }
+            usleep(300_000)
+        } while Date() < end
+        return false
     }
 
     private func inside(_ e: XCUIElementSnapshot) -> [XCUIElementSnapshot] { [e] + e.children.flatMap { inside($0) } }

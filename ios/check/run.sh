@@ -68,8 +68,18 @@ TEST_RUNNER_CHECK_DIR="$OUT" TEST_RUNNER_CHECK_DEVICE="$WHAT" xcodebuild -projec
 RC=$?
 grep -E "Test Case.*(passed|failed)|error:|crash" "$OUT/test.log" | cut -c1-240 | head -40
 echo "시험까지 ${SECONDS}초"
-xcrun simctl spawn "$ID" log show --style compact --start "$START" \
-  --predicate 'process == "PadLinkPad" AND subsystem == "com.apple.runtime-issues"' 2>/dev/null | tail -n +2 | cut -c1-400 | head -40 > "$OUT/runtime.log"
+WARN='process == "PadLinkPad" AND subsystem == "com.apple.runtime-issues"'
+if xcrun simctl spawn "$ID" log show --style ndjson --start "$START" --predicate "$WARN" > /tmp/runtime.raw 2> "$OUT/runtime-err.log"; then
+  grep '"eventMessage"' /tmp/runtime.raw | head -40 > "$OUT/runtime.ndjson"
+else # 못 읽은 것이 「경고 없음」으로 보이지 않게 예전 방식으로라도 받는다
+  note INFO "$WHAT" "실행 경고를 자세히 못 받음(runtime-err.log)"
+  xcrun simctl spawn "$ID" log show --style compact --start "$START" --predicate "$WARN" 2>/dev/null | grep "runtime-issues" | cut -c1-2000 | head -40 > "$OUT/runtime.log"
+fi
+if [ -s "$OUT/runtime.ndjson" ]; then
+  xcrun simctl spawn "$ID" log show --style compact --start "$START" --predicate 'process == "PadLinkPad"' 2>/dev/null \
+    | grep -oE 'PadLinkPad\[[0-9]+:[0-9a-f]+\]' | sed -E 's/PadLinkPad.([0-9]+):([0-9a-f]+)./\1 \2/' | awk '!s[$1]++' > "$OUT/main-threads.txt"
+  for f in PadLinkPad PadLinkPad.debug.dylib; do dwarfdump --uuid "../build/Build/Products/Debug-iphonesimulator/PadLinkPad.app/$f" 2>/dev/null; done > "$OUT/app-uuid.txt"
+fi
 kill $FAKE; wait $FAKE 2>/dev/null
 xcrun simctl shutdown "$ID"; xcrun simctl delete "$ID"
 
