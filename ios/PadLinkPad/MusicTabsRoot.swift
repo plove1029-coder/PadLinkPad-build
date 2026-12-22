@@ -1621,9 +1621,33 @@ struct MusicHeader: View {
                 art.frame(width: 300, height: 300)
                 VStack(alignment: .leading, spacing: -2) {
                     Spacer(minLength: 0)
-                    padText
+                    Text(title).font(.title2.weight(.bold)).lineLimit(2)
+                    if !sub.isEmpty { Text(sub).font(.title2).foregroundStyle(kind == "album" ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary)).lineLimit(1) }
+                    if !meta.isEmpty || badgeText != nil { metaLine.font(.subheadline).foregroundColor(.secondary).lineLimit(2).padding(.top, 6) }
                     Spacer(minLength: 0)
-                    if playable { padButtons }
+                    if playable {
+                        HStack(spacing: 14) {
+                            if canShuffle {
+                                Button(action: shuffle) {
+                                    Image(systemName: "shuffle").font(.system(size: 18, weight: .semibold)).foregroundColor(.primary)
+                                        .frame(width: 48, height: 48).contentShape(Circle())
+                                }
+                                .buttonStyle(.plain)
+                                .modifier(RoundBack(on: ink != nil))
+                                .accessibilityLabel("임의 재생")
+                            }
+                            Button(action: play) {
+                                HStack(spacing: 7.5) {
+                                    Image(systemName: "play.fill").font(.system(size: 14, weight: .bold))
+                                    Text("재생").font(.headline)
+                                }
+                                .foregroundColor(ink ?? .black)
+                                .frame(width: 160, height: 48)
+                                .background(Color.white, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
                 }
                 .frame(height: 300)
                 Spacer(minLength: 0)
@@ -1635,38 +1659,6 @@ struct MusicHeader: View {
         .padding(.horizontal, MusicMetrics.lead(true))
         .padding(.top, 14)
         .padding(.bottom, kind == "playlist" ? 0 : 24)
-    }
-
-    @ViewBuilder private var padText: some View {
-        Text(title).font(.title2.weight(.bold)).lineLimit(2)
-        if !sub.isEmpty { Text(sub).font(.title2).foregroundStyle(padSubStyle).lineLimit(1) }
-        if !meta.isEmpty || badgeText != nil { metaLine.font(.subheadline).foregroundColor(.secondary).lineLimit(2).padding(.top, 6) }
-    }
-
-    private var padSubStyle: AnyShapeStyle { kind == "album" ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary) }
-
-    private var padButtons: some View {
-        HStack(spacing: 14) {
-            if canShuffle {
-                Button(action: shuffle) {
-                    Image(systemName: "shuffle").font(.system(size: 18, weight: .semibold)).foregroundColor(.primary)
-                        .frame(width: 48, height: 48).contentShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .modifier(RoundBack(on: ink != nil))
-                .accessibilityLabel("임의 재생")
-            }
-            Button(action: play) {
-                HStack(spacing: 7.5) {
-                    Image(systemName: "play.fill").font(.system(size: 14, weight: .bold))
-                    Text("재생").font(.headline)
-                }
-                .foregroundColor(ink ?? .black)
-                .frame(width: 160, height: 48)
-                .background(Color.white, in: Capsule())
-            }
-            .buttonStyle(.plain)
-        }
     }
 
     private var badgeText: Text? {
@@ -1793,6 +1785,15 @@ struct NowBars: View {
     private static let rest: [CGFloat] = [8.7, 4, 6, 6, 4.7]
     private static let speed: [Double] = [7.1, 9.3, 6.2, 8.4, 10.6]
 
+    private static func heights(_ t: Double) -> [CGFloat] {
+        var h: [CGFloat] = []
+        for i in 0..<5 {
+            let wave: Double = sin(t * speed[i] + Double(i) * 1.7)
+            h.append(CGFloat(6 + 3 * wave))
+        }
+        return h
+    }
+
     private func bars(_ h: [CGFloat]) -> some View {
         HStack(alignment: .center, spacing: 1.33) {
             ForEach(0..<5, id: \.self) { i in Capsule().frame(width: 2, height: h[i]) }
@@ -1805,8 +1806,7 @@ struct NowBars: View {
     var body: some View {
         if moving && !still {
             TimelineView(.animation) { tl in
-                let t = tl.date.timeIntervalSinceReferenceDate
-                bars((0..<5).map { i in 3 + 6 * CGFloat(0.5 + 0.5 * sin(t * Self.speed[i] + Double(i) * 1.7)) })
+                bars(Self.heights(tl.date.timeIntervalSinceReferenceDate))
             }
         } else {
             bars(Self.rest)
