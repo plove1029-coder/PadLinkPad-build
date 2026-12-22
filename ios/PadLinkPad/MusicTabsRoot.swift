@@ -249,7 +249,8 @@ extension View {
 
     @ViewBuilder func musicTabTitle(_ on: Bool = true, title: String = "") -> some View {
         if on, !title.isEmpty, #available(iOS 26.0, *) {
-            self.toolbar(.hidden, for: .navigationBar)
+            self.navigationBarTitleDisplayMode(.inline)
+                .toolbar(.hidden, for: .navigationBar)
         } else if on, #available(iOS 17.0, *) { self.toolbarTitleDisplayMode(.inlineLarge) }
         else { self.navigationBarTitleDisplayMode(.inline) }
     }
@@ -334,7 +335,10 @@ struct MusicRoot: View {
         }
         .environment(\.musicClose, { dismiss() })
         .musicPlayer($showPlayer)
-        .task { await loadNav() }
+        .task {
+            await loadNav()
+            await MusicWebStore.shared.loadRecentAdded()
+        }
         .onChange(of: music.goRequest) { r in if r != nil, case .nav = pick { pick = .home } }
         .onAppear {
             music.watch(true)
@@ -686,7 +690,6 @@ struct MusicHomeTab: View {
         .modifier(MusicToast())
         .onAppear { music.loadHistory() }
         .task { await load() }
-        .refreshable { await load(fresh: true) }
     }
 
     @ViewBuilder private var historyShelf: some View {

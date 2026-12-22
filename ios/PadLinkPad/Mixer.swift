@@ -10,6 +10,9 @@ struct MixRow: Decodable, Identifiable {
     let canMute: Bool
     let enabled: Bool
     let note: String
+    let on: Bool?
+    let canSwitch: Bool?
+    var busy: Bool?
     var key: String { k + "\n" + id }
 }
 
@@ -63,6 +66,12 @@ final class LaptopMixer: ObservableObject {
         push(row.key + " mute", "MIX MUTE \(row.k) \(Self.id64(row.id)) \(rows[i].mute ? 1 : 0)")
     }
 
+    func switchSpeaker(_ row: MixRow, _ on: Bool) {
+        guard let i = rows.firstIndex(where: { $0.key == row.key }), rows[i].busy != true else { return }
+        rows[i].busy = true
+        push(row.key + " switch", "MIX SWITCH \(row.k) \(Self.id64(row.id)) \(on ? 1 : 0)")
+    }
+
     func editing(_ row: MixRow, _ on: Bool) { dragging = on ? row.key : nil }
 
     private func push(_ key: String, _ command: String) {
@@ -99,7 +108,7 @@ struct MixerView: View {
                 section("기기", mixer.rows.filter { $0.k != "app" && $0.k != "master" })
                 section("앱", mixer.rows.filter { $0.k == "app" })
                 if mixer.loaded {
-                    Text("기기 줄은 「스피커로 쓰기」를 켠 기기만 나와요")
+                    Text(mixer.rows.contains { $0.on != nil } ? "기기 옆 스위치로 「스피커로 쓰기」를 켜고 꺼요" : "「스피커로 쓰기」를 한 번 켠 기기가 여기에 나와요")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -127,27 +136,42 @@ struct MixerView: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
                 Text(r.name).font(.subheadline)
+                    .accessibilityHidden(true)
                 Spacer(minLength: 4)
-                Text(!r.enabled ? r.note : r.mute ? "음소거" : "\(r.vol)%")
+                Text(!r.note.isEmpty ? r.note : r.mute ? "음소거" : "\(r.vol)%")
                     .font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+                if r.on != nil { speakerSwitch(r) }
             }
-            .accessibilityHidden(true)
-            HStack(spacing: 12) {
-                Button { mixer.toggleMute(r) } label: {
-                    Image(systemName: r.mute ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                        .foregroundStyle(r.mute || !r.canMute ? Color.secondary : Color.accentColor)
-                        .frame(width: 44, height: 36)
-                        .contentShape(Rectangle())
+            if r.on != false {
+                HStack(spacing: 12) {
+                    Button { mixer.toggleMute(r) } label: {
+                        Image(systemName: r.mute ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                            .foregroundStyle(r.mute || !r.canMute ? Color.secondary : Color.accentColor)
+                            .frame(width: 44, height: 36)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!r.canMute)
+                    .accessibilityLabel("\(r.name) \(r.mute ? "음소거 풀기" : "음소거")")
+                    Slider(value: Binding(get: { Double(r.vol) }, set: { mixer.set(r, Int($0.rounded())) }),
+                           in: 0...100, onEditingChanged: { mixer.editing(r, $0) })
+                        .disabled(!r.enabled)
+                        .accessibilityLabel(r.name)
+                        .accessibilityValue(r.enabled ? "\(r.vol)퍼센트" : r.note)
                 }
-                .buttonStyle(.plain)
-                .disabled(!r.canMute)
-                .accessibilityLabel("\(r.name) \(r.mute ? "음소거 풀기" : "음소거")")
-                Slider(value: Binding(get: { Double(r.vol) }, set: { mixer.set(r, Int($0.rounded())) }),
-                       in: 0...100, onEditingChanged: { mixer.editing(r, $0) })
-                    .disabled(!r.enabled)
-                    .accessibilityLabel(r.name)
-                    .accessibilityValue(r.enabled ? "\(r.vol)퍼센트" : r.note)
             }
         }
+    }
+
+    private func speakerSwitch(_ r: MixRow) -> some View {
+        ZStack {
+            Toggle("\(r.name) 스피커로 쓰기", isOn: Binding(get: { r.on ?? false }, set: { mixer.switchSpeaker(r, $0) }))
+                .labelsHidden()
+                .disabled(r.busy == true || r.canSwitch != true)
+                .opacity(r.busy == true ? 0 : 1)
+            if r.busy == true { ProgressView() }
+        }
+        .fixedSize()
     }
 }

@@ -537,6 +537,7 @@ final class LaptopMusic: ObservableObject {
                     if img == nil, self.artKey == key {
                         self.artKey = ""
                         if self.artTries <= 2 { DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.refresh() } }
+                        if a == nil, self.artTryKey == key, self.artTries > 2 { self.artTries -= 1 }
                     }
                     self.updateNowPlaying()
                 }

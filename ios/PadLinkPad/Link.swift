@@ -54,6 +54,7 @@ final class Link: NSObject, ObservableObject {
         me = lan ? "아이폰" : "아이패드"
         super.init()
         Link.shared = self
+        DispatchQueue.main.async { AirPlayVolume.shared.start() }
         if CBManager.authorization != .notDetermined { startBluetooth() }
         let nc = NotificationCenter.default
         nc.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
@@ -971,6 +972,7 @@ final class Link: NSObject, ObservableObject {
         case Self.typeDiag:
             if text == "orient?" { sendOrientation(); return }
             if text == "send 0" { DispatchQueue.main.async { Speaker.shared.laptopEndedSend() }; return }
+            if text.hasPrefix("airvol set "), let p = Int(text.dropFirst(11)) { DispatchQueue.main.async { AirPlayVolume.shared.laptopSet(p) }; return }
             if text.hasPrefix("speaker 1 ") {
                 let models = text.split(separator: " ").dropFirst(2)
                 if models.contains(where: { Speaker.model.hasPrefix(String($0)) }) { DispatchQueue.main.async { Speaker.shared.laptopWantsOn() } }

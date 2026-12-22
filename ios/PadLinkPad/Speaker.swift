@@ -136,9 +136,9 @@ final class Speaker: ObservableObject {
 
     func laptopWantsOn() {
         guard !on else { return }
-        if sending || sendBusy { event("스피커로 쓰기: 시리가 켜라 했지만 노트북으로 보내기 중이라 둠"); return }
+        if sending || sendBusy { event("스피커로 쓰기: 노트북이 켜라 했지만 노트북으로 보내기 중이라 둠"); return }
         set(true)
-        event("스피커로 쓰기: 노트북이 켬(시리)")
+        event("스피커로 쓰기: 노트북이 켬(시리·볼륨 믹서)")
     }
 
     func laptopEndedSend() {
@@ -239,7 +239,7 @@ final class Speaker: ObservableObject {
         restored = false
         sent = [:]
         status = "연결됨 · 소리 기다리는 중"
-        sendLine("M 1")
+        sendLine("M 2")
         SystemVolume.shared.prepare()
         mixObs = AVAudioSession.sharedInstance().observe(\.outputVolume, options: [.initial, .new]) { [weak self] s, _ in
             let v = s.outputVolume
@@ -354,6 +354,12 @@ final class Speaker: ObservableObject {
             case 14:
                 let m = String(decoding: body, as: UTF8.self) == "1"
                 DispatchQueue.main.async { self.setMuted(m) }
+            case 15:
+                DispatchQueue.main.async {
+                    guard self.on else { return }
+                    event("스피커로 쓰기: 볼륨 믹서에서 끔")
+                    self.set(false)
+                }
             default: break
             }
             off += 5 + len
