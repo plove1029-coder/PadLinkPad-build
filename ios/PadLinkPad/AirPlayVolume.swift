@@ -26,7 +26,7 @@ final class AirPlayVolume {
         let v = onAirPlay ? Int((AVAudioSession.sharedInstance().outputVolume * 100).rounded()) : -1
         if v == lastSent && !(force && v >= 0) { return }
         lastSent = v
-        Link.shared?.send(type: Link.typeDiag, text: "airvol \(v)")
+        Link.shared?.send(type: Link.typeDiag, text: "airvol \(v) \(Speaker.model)")
     }
 
     func laptopSet(_ percent: Int) {

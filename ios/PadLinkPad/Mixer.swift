@@ -138,7 +138,7 @@ struct MixerView: View {
                 Text(r.name).font(.subheadline)
                     .accessibilityHidden(true)
                 Spacer(minLength: 4)
-                Text(!r.note.isEmpty ? r.note : r.mute ? "음소거" : "\(r.vol)%")
+                Text(r.note == "꺼짐" ? "" : !r.note.isEmpty ? r.note : r.mute ? "음소거" : "\(r.vol)%")
                     .font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
                     .accessibilityHidden(true)
                 if r.on != nil { speakerSwitch(r) }
@@ -165,11 +165,20 @@ struct MixerView: View {
     }
 
     private func speakerSwitch(_ r: MixRow) -> some View {
-        ZStack {
-            Toggle("\(r.name) 스피커로 쓰기", isOn: Binding(get: { r.on ?? false }, set: { mixer.switchSpeaker(r, $0) }))
-                .labelsHidden()
-                .disabled(r.busy == true || r.canSwitch != true)
-                .opacity(r.busy == true ? 0 : 1)
+        let on = r.on ?? false
+        return ZStack {
+            Button { mixer.switchSpeaker(r, !on) } label: {
+                Text(on ? "ON" : "OFF")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(minWidth: 44, minHeight: 36)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(r.busy == true || r.canSwitch != true)
+            .opacity(r.busy == true || r.canSwitch != true ? 0 : 1)
+            .accessibilityLabel("\(r.name) 스피커로 쓰기")
+            .accessibilityValue(on ? "켬" : "끔")
             if r.busy == true { ProgressView() }
         }
         .fixedSize()
