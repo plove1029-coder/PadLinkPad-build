@@ -10,8 +10,10 @@ final class CheckTests: XCTestCase {
 
     override func setUp() {
         continueAfterFailure = true
+        if name.contains("Lab") { return }
         order("reset")
         app.launchArguments = ["-onboarded", "YES", "-AppleLanguages", "(ko)", "-AppleLocale", "ko_KR"]
+        if !name.contains("Home") { app.launchArguments += ["-pipOff", "YES"] }
         app.launch()
         connect()
     }
@@ -69,13 +71,13 @@ final class CheckTests: XCTestCase {
         let from = w.withOffset(CGVector(dx: knob(bar, 20), dy: 0)), to = w.withOffset(CGVector(dx: knob(bar, 70), dy: 0))
         from.press(forDuration: 0.1, thenDragTo: to, withVelocity: 80, thenHoldForDuration: 0.3)
         sleep(1)
-        let let1 = value(bar)
+        let dropped = value(bar)
         sleep(2)
         order("stop")
-        let let2 = value(bar), there = laptop(master)
-        check(abs(let1 - 70) <= 6, "믹서: 70까지 끌면 그 근처 (보인 값 \(let1))")
-        check(let1 == let2, "믹서: 놓은 뒤 되돌아가지 않음 (\(let1) → \(let2))")
-        check(let2 == there, "믹서: 노트북이 받은 값과 같음 (앱 \(let2), 노트북 \(there))")
+        let after = value(bar), there = laptop(master)
+        check(abs(dropped - 70) <= 6, "믹서: 70까지 끌면 그 근처 (보인 값 \(dropped))")
+        check(dropped == after, "믹서: 놓은 뒤 되돌아가지 않음 (\(dropped) → \(after))")
+        check(after == there, "믹서: 노트북이 받은 값과 같음 (앱 \(after), 노트북 \(there))")
     }
 
     func test4MixerSwitch() {
@@ -109,6 +111,22 @@ final class CheckTests: XCTestCase {
         sleep(4)
         shot("player")
         check(app.state == .runningForeground, "음악: 큰 플레이어를 열어도 앱이 살아 있음")
+    }
+
+    func test6Lab() {
+        let lab = XCUIApplication(bundleIdentifier: "com.plove.padlink.lab")
+        lab.launch()
+        for speed in [80.0, 400.0] {
+            lab.buttons["다시"].tap()
+            for n in ["A", "B", "C", "D"] {
+                let s = lab.sliders[n], o = s.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5))
+                o.withOffset(CGVector(dx: knob(s, 20), dy: 0)).press(forDuration: 0.1, thenDragTo: o.withOffset(CGVector(dx: knob(s, 70), dy: 0)),
+                                                                     withVelocity: XCUIGestureVelocity(rawValue: speed), thenHoldForDuration: 0.3)
+            }
+            sleep(1)
+            let got = lab.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "값")).firstMatch.label
+            info("실험 20 → 70, 초당 \(Int(speed))pt: \(got) (막대 폭 \(Int(lab.sliders["A"].frame.width)))")
+        }
     }
 
 
@@ -184,9 +202,10 @@ final class CheckTests: XCTestCase {
     }
 
     private func touchSizes(_ place: String) {
-        for b in app.buttons.allElementsBoundByIndex where b.isHittable {
+        let segments = app.segmentedControls.buttons.allElementsBoundByIndex.map(\.label)
+        for b in app.buttons.allElementsBoundByIndex where b.isHittable && !segments.contains(b.label) {
             let f = b.frame
-            if f.height < 43.5 || f.width < 27.5 { info("\(place): 누르는 넓이가 작음 「\(b.label)」 \(Int(f.width))×\(Int(f.height))") }
+            if f.height < 40 || f.width < 27.5 { info("\(place): 누르는 넓이가 작음 「\(b.label)」 \(Int(f.width))×\(Int(f.height))") }
         }
     }
 

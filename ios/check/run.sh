@@ -44,6 +44,7 @@ echo "컴파일·켜기 ${SECONDS}초"
 xcrun simctl ui "$ID" appearance dark
 xcrun simctl status_bar "$ID" override --time 9:41 --batteryState charged --batteryLevel 100 --wifiBars 3
 xcrun simctl install "$ID" ../build/Build/Products/Debug-iphonesimulator/PadLinkPad.app
+xcrun simctl install "$ID" ../build/Build/Products/Debug-iphonesimulator/SliderLab.app
 xcrun simctl privacy "$ID" grant all com.plove.padlink
 python3 check/fake_laptop.py "$OUT" > "$OUT/fake.log" 2>&1 &
 FAKE=$!

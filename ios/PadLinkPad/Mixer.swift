@@ -217,25 +217,28 @@ struct VolumeSlider: View {
     let note: String
     let change: (Int) -> Void
     let editing: (Bool) -> Void
-    @State private var held = false
+    private final class Grip { var held = false; var at: Double? }
+    @State private var grip = Grip()
     @State private var finger: Double?
 
     var body: some View {
-        VolumeTrack(shown: finger ?? Double(value), name: name, spoken: enabled ? "\(value)퍼센트" : note,
+        VolumeTrack(shown: finger ?? Double(value), live: { grip.at }, name: name, spoken: enabled ? "\(value)퍼센트" : note,
                     enabled: enabled, muted: muted, drag: { v in
-            if held { finger = v }
+            if grip.held { grip.at = v; finger = v }
             change(Int(v.rounded()))
         }, hold: { on in
-            held = on
-            if !on { finger = nil }
+            grip.held = on
+            if !on { grip.at = nil }
             editing(on)
+            DispatchQueue.main.async { if !grip.held { finger = nil } }
         })
-        .animation(held ? nil : UI.move, value: value)
+        .animation(grip.held ? nil : UI.move, value: value)
     }
 }
 
 private struct VolumeTrack: View, Animatable {
     var shown: Double
+    let live: () -> Double?
     let name: String
     let spoken: String
     let enabled: Bool
@@ -251,7 +254,7 @@ private struct VolumeTrack: View, Animatable {
 
     var body: some View {
         HStack(spacing: UI.gap) {
-            Slider(value: Binding(get: { shown }, set: { drag($0) }), in: 0...100, onEditingChanged: { hold($0) })
+            Slider(value: Binding(get: { live() ?? shown }, set: { drag($0) }), in: 0...100, onEditingChanged: { hold($0) })
                 .tint(muted ? Color.gray : Color.accentColor)
                 .disabled(!enabled)
                 .accessibilityLabel(name)

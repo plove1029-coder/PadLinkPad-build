@@ -127,7 +127,7 @@ class Client(socketserver.StreamRequestHandler):
             if r is None: self.wfile.write(b"NO\n")
             else: self.ok(json.dumps(r, ensure_ascii=False).encode())
         elif cmd == "SEND":
-            time.sleep(1.2)
+            time.sleep(4)
             self.ok(("1 소리 출력에서 「LAPTOP-ABC1234」를 고르세요" if rest[0] == "1" else "1 보내기를 끝냈어요").encode())
         elif cmd == "SENDVOL":
             self.ok(b"1")

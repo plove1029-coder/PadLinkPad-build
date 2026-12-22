@@ -17,11 +17,23 @@ targets:
         CODE_SIGNING_ALLOWED: "NO"
         CODE_SIGNING_REQUIRED: "NO"
         CODE_SIGN_IDENTITY: ""
+  SliderLab:
+    type: application
+    platform: iOS
+    sources: [check/Lab.swift]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.plove.padlink.lab
+        GENERATE_INFOPLIST_FILE: "YES"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SWIFT_VERSION: "5.0"
+        CODE_SIGNING_ALLOWED: "NO"
 schemes:
   PadLinkPadCheck:
     build:
       targets:
         PadLinkPad: all
+        SliderLab: [test]
         PadLinkPadCheck: [test]
     test:
       config: Debug
