@@ -1,11 +1,26 @@
 #!/bin/bash
 set -uo pipefail
-OUT=/tmp/padlink-check
-WHAT="$1"
-rm -rf "$OUT"; mkdir -p "$OUT/shots" "$OUT/cmd"
+ROOT=/tmp/padlink-check
 cd "$(dirname "$0")/.."
+if [ $# -gt 1 ]; then
+  rm -rf "$ROOT"; BAD=0; BROKEN=0; LAST=""
+  for w in "$@"; do
+    if [ "$w" = compile ]; then LAST=compile; continue; fi # 프로젝트를 배포용으로 다시 만들어 시험이 빠지니 맨 뒤에
+    if [ $BROKEN = 1 ]; then
+      mkdir -p "$ROOT/check-$w"; printf 'FAIL\t%s\t%s\n' "$w" "앞 갈래에서 컴파일이 안 돼 건너뜀" > "$ROOT/check-$w/results.tsv"; continue
+    fi
+    echo "===== $w"; bash check/run.sh "$w"; RC=$?
+    [ $RC = 0 ] || BAD=1
+    [ $RC = 2 ] && BROKEN=1
+  done
+  if [ -n "$LAST" ]; then echo "===== compile"; bash check/run.sh compile || BAD=1; fi
+  exit $BAD
+fi
+WHAT="$1"
+OUT="$ROOT/check-$WHAT"
+rm -rf "$OUT"; mkdir -p "$OUT/shots" "$OUT/cmd"
 note() { printf '%s\t%s\t%s\n' "$1" "$2" "$3" >> "$OUT/results.tsv"; }
-fail() { note FAIL "$1" "$2"; grep -E "error:" "$3" | sort -u | head -40; exit 1; }
+fail() { note FAIL "$1" "$2"; grep -E "error:" "$3" | sort -u | head -40; exit 2; }
 
 xcodebuild -version > "$OUT/xcode.txt"
 
@@ -55,9 +70,11 @@ grep -E "Test Case.*(passed|failed)|error:|crash" "$OUT/test.log" | cut -c1-240 
 echo "시험까지 ${SECONDS}초"
 xcrun simctl spawn "$ID" log show --style compact --start "$START" \
   --predicate 'process == "PadLinkPad" AND subsystem == "com.apple.runtime-issues"' 2>/dev/null | tail -n +2 | cut -c1-400 | head -40 > "$OUT/runtime.log"
-kill $FAKE
+kill $FAKE; wait $FAKE 2>/dev/null
+xcrun simctl shutdown "$ID"; xcrun simctl delete "$ID"
 
-cp ~/Library/Logs/DiagnosticReports/PadLinkPad*.ips "$OUT/" 2>/dev/null && note FAIL "$WHAT" "앱이 죽은 기록이 있음(.ips)"
+find ~/Library/Logs/DiagnosticReports -name "PadLinkPad*.ips" -newer "$OUT/udid" -exec cp {} "$OUT/" \; 2>/dev/null
+ls "$OUT"/*.ips > /dev/null 2>&1 && note FAIL "$WHAT" "앱이 죽은 기록이 있음(.ips)"
 [ -s "$OUT/results.tsv" ] || note FAIL "$WHAT" "시험이 시작되지 않음(test.log)"
 if [ "$RC" != 0 ]; then
   while IFS= read -r l; do note FAIL "$WHAT" "시험이 도중에 멈춤: $l"; done < <(grep -E "error: -\[" "$OUT/test.log" \

@@ -138,9 +138,9 @@ final class CheckTests: XCTestCase {
         var player: XCUIElementSnapshot = root
         while let next = player.children.first(where: has) { player = next }
         let mine = has(player) ? buttons(label, in: player) : [], all = buttons(label, in: root)
-        func spots(_ b: [XCUIElementSnapshot]) -> String { b.map { "\(Int($0.frame.midX)),\(Int($0.frame.midY))" }.joined(separator: " · ") }
+        func spots(_ b: [XCUIElementSnapshot]) -> String { b.map { String(format: "%.0f,%.0f", $0.frame.midX, $0.frame.midY) }.joined(separator: " · ") }
         info("음악: 「\(label)」 화면 전체에 \(all.count)개(\(spots(all))), 큰 플레이어에 \(mine.count)개(\(spots(mine)))")
-        guard mine.count == 1, let f = mine.first?.frame, !f.isEmpty else {
+        guard mine.count == 1, let f = mine.first?.frame, app.frame.contains(CGPoint(x: f.midX, y: f.midY)) else {
             try? app.debugDescription.write(toFile: dir + "/tree.txt", atomically: true, encoding: .utf8)
             check(false, "음악: 큰 플레이어에 \(label) 단추가 하나 있음")
             return false
