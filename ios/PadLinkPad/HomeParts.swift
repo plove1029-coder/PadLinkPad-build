@@ -1,11 +1,84 @@
 import SwiftUI
 
 
+enum UI {
+    static let edge: CGFloat = 16
+    static let gap: CGFloat = 12
+    static let line: CGFloat = 4
+    static let icon: CGFloat = 28
+    static let move = Animation.spring(response: 0.45, dampingFraction: 1)
+}
+
 extension View {
     func homeCard() -> some View {
-        padding(16)
+        frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: UI.edge))
+    }
+
+    func cardRow(afterTitle: Bool = false) -> some View {
+        padding(.horizontal, UI.edge)
+            .padding(.top, afterTitle ? 0 : UI.edge)
+            .padding(.bottom, UI.edge)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+    }
+}
+
+struct CardDivider: View {
+    var body: some View { Divider().padding(.horizontal, UI.edge) }
+}
+
+struct RowIcon: View {
+    let symbol: String
+    var color = Color.accentColor
+    var busy = false
+    @ScaledMetric(relativeTo: .title3) private var scaled: CGFloat = UI.icon
+
+    var body: some View {
+        Group {
+            if busy { ProgressView() } else { Image(systemName: symbol).font(.title3).foregroundStyle(color) }
+        }
+        .frame(width: max(UI.icon, scaled), height: UI.edge)
+        .accessibilityHidden(true)
+    }
+}
+
+struct NavRow: View {
+    let symbol: String
+    let title: String
+
+    var body: some View {
+        HStack(spacing: UI.gap) {
+            RowIcon(symbol: symbol)
+            Text(title).font(.body)
+            Spacer(minLength: 8)
+            Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary).accessibilityHidden(true)
+        }
+        .cardRow()
+        .contentShape(Rectangle())
+    }
+}
+
+struct EndButton<Label: View>: View {
+    let action: () -> Void
+    @ViewBuilder let label: () -> Label
+
+    var body: some View {
+        Button(action: action) {
+            label().frame(minWidth: 44, minHeight: 44, alignment: .trailing).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.secondary)
+        .padding(.vertical, -14)
+    }
+}
+
+struct InfoButton: View {
+    let name: String
+    let action: () -> Void
+
+    var body: some View {
+        EndButton(action: action) { Image(systemName: "info.circle").font(.body) }
+            .accessibilityLabel(name)
     }
 }
 
@@ -26,103 +99,32 @@ struct AdaptiveStack<Content: View>: View {
     }
 }
 
-struct StatusChip: View {
-    enum Tone { case good, warn, neutral }
-    let tone: Tone
-    let text: String
-
-    private var symbol: String {
-        switch tone {
-        case .good: return "checkmark"
-        case .warn: return "exclamationmark"
-        case .neutral: return "ellipsis"
-        }
-    }
-    private var color: Color {
-        switch tone {
-        case .good: return .green
-        case .warn: return .orange
-        case .neutral: return .gray
-        }
-    }
-
-    var body: some View {
-        Label {
-            Text(text).foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true)
-        } icon: {
-            Image(systemName: symbol).foregroundStyle(color)
-        }
-        .font(.caption.weight(.semibold))
-        .padding(.horizontal, 10).padding(.vertical, 5)
-        .background(color.opacity(0.15), in: RoundedRectangle(cornerRadius: 12))
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(tone == .good ? "\(text), 정상" : tone == .warn ? "\(text), 문제" : text)
-    }
-}
-
-extension StatusChip {
-    static func expiry() -> [StatusChip] {
-        guard let exp = AppExpiry.date else { return [] }
-        let hours = exp.timeIntervalSinceNow / 3600
-        guard hours < AppExpiry.warnHours else { return [] }
-        let left = hours >= 1 ? "\(Int(hours))시간" : "곧 만료"
-        return [StatusChip(tone: .warn, text: "앱 기한 \(left) · SideStore에서 갱신")]
-    }
-}
-
 struct StatusHeader: View {
     let symbol: String
     let color: Color
     let title: String
     var detail = ""
     var spinner = false
-    var chips: [StatusChip] = []
     var actionTitle: String?
     var action: () -> Void = {}
     var titleTrailing = ""
-    var chipsInline = false
-    @ScaledMetric(relativeTo: .title) private var iconSize: CGFloat = 36
-
-    @ViewBuilder private var chipRows: some View {
-        if #available(iOS 16, *) {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 6) { ForEach(chips.indices, id: \.self) { chips[$0] } }
-                VStack(alignment: .leading, spacing: 6) { ForEach(chips.indices, id: \.self) { chips[$0] } }
-            }
-        } else {
-            VStack(alignment: .leading, spacing: 6) { ForEach(chips.indices, id: \.self) { chips[$0] } }
-        }
-    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            VStack(alignment: .leading, spacing: 12) {
-                AdaptiveStack(spacing: 14) {
-                    Image(systemName: symbol)
-                        .font(.system(size: iconSize))
-                        .foregroundStyle(color)
-                        .frame(minWidth: iconSize * 4 / 3)
-                        .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            Text(title).font(.title3.weight(.bold))
-                            if !titleTrailing.isEmpty {
-                                Text(titleTrailing).font(.callout.weight(.medium)).foregroundStyle(.secondary)
-                                    .lineLimit(1).truncationMode(.tail)
-                            }
-                            if spinner { ProgressView() }
-                        }
-                        if !detail.isEmpty {
-                            Text(detail).font(.subheadline).foregroundStyle(.secondary)
-                        }
-                        if chipsInline && !chips.isEmpty {
-                            chipRows.padding(.top, 4)
+        VStack(alignment: .leading, spacing: UI.gap) {
+            AdaptiveStack(spacing: UI.gap) {
+                RowIcon(symbol: symbol, color: color, busy: spinner)
+                VStack(alignment: .leading, spacing: UI.line) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(title).font(.headline).layoutPriority(1)
+                        Spacer(minLength: 0)
+                        if !titleTrailing.isEmpty {
+                            Text(titleTrailing).font(.subheadline).foregroundStyle(.secondary)
+                                .lineLimit(1).truncationMode(.tail)
                         }
                     }
-                    Spacer(minLength: 0)
-                }
-                if !chipsInline && !chips.isEmpty {
-                    chipRows
+                    if !detail.isEmpty {
+                        Text(detail).font(.subheadline).foregroundStyle(.secondary)
+                    }
                 }
             }
             .accessibilityElement(children: .combine)
@@ -133,6 +135,7 @@ struct StatusHeader: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
+        .cardRow()
         .homeCard()
     }
 }
@@ -140,26 +143,25 @@ struct StatusHeader: View {
 struct NoticeRow: View {
     let symbol: String
     let text: String
-    let actionTitle: String
+    var actionTitle = ""
     var busy = false
-    let action: () -> Void
+    var action: () -> Void = {}
 
     var body: some View {
-        AdaptiveStack {
-            HStack(spacing: 12) {
-                Image(systemName: symbol).foregroundStyle(.orange).accessibilityHidden(true)
-                Text(text).font(.subheadline)
+        AdaptiveStack(spacing: UI.gap) {
+            HStack(spacing: UI.gap) {
+                RowIcon(symbol: symbol, color: .orange)
+                Text(text).font(.body)
             }
-            Spacer(minLength: 8)
+            Spacer(minLength: 0)
             if busy {
                 ProgressView().controlSize(.small).accessibilityLabel("\(actionTitle) 하는 중")
-            } else {
+            } else if !actionTitle.isEmpty {
                 Button(actionTitle, action: action).buttonStyle(.bordered).controlSize(.small)
             }
         }
-        .padding(.horizontal, 16).padding(.vertical, 12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 14))
+        .cardRow()
+        .background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: UI.edge))
     }
 }
 
@@ -168,13 +170,15 @@ struct TransferRow: View {
     let value: Double
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Label(text, systemImage: "dot.radiowaves.left.and.right").font(.subheadline)
+        VStack(alignment: .leading, spacing: UI.gap) {
+            HStack(spacing: UI.gap) {
+                RowIcon(symbol: "dot.radiowaves.left.and.right")
+                Text(text).font(.body)
+            }
             ProgressView(value: value).accessibilityLabel(text)
         }
-        .padding(.horizontal, 16).padding(.vertical, 12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.accentColor.opacity(0.1), in: RoundedRectangle(cornerRadius: 14))
+        .cardRow()
+        .background(Color.accentColor.opacity(0.1), in: RoundedRectangle(cornerRadius: UI.edge))
     }
 }
 
@@ -182,7 +186,7 @@ struct SendTiles: View {
     @Binding var picking: Bool
     let link: Link
     var body: some View {
-        AdaptiveStack(spacing: 12) {
+        AdaptiveStack(spacing: UI.edge) {
             ActionTile(title: "파일 보내기", symbol: "square.and.arrow.up") { picking = true }
             ActionTile(title: "클립보드 보내기", symbol: "doc.on.clipboard") { link.sendPasteboardNow() }
         }
@@ -200,13 +204,13 @@ struct ActionTile: View {
         Button(action: action) {
             VStack(spacing: 8) {
                 Image(systemName: symbol).font(.title2).accessibilityHidden(true)
-                Text(title).font(.subheadline.weight(.semibold)).multilineTextAlignment(.center)
+                Text(title).font(.headline).multilineTextAlignment(.center)
             }
-            .padding(.vertical, 10).padding(.horizontal, 6)
-            .frame(maxWidth: .infinity, minHeight: 80)
+            .padding(.vertical, UI.edge).padding(.horizontal, UI.gap)
+            .frame(maxWidth: .infinity)
             .foregroundStyle(prominent ? Color.white : Color.accentColor)
-            .background(prominent ? Color.accentColor : Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 14))
-            .contentShape(RoundedRectangle(cornerRadius: 14))
+            .background(prominent ? Color.accentColor : Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: UI.edge))
+            .contentShape(RoundedRectangle(cornerRadius: UI.edge))
         }
         .buttonStyle(.plain)
         .opacity(enabled ? 1 : 0.4)
@@ -225,25 +229,27 @@ struct ActivityCard: View {
     var limit = 3
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            SectionTitle(text: "최근 활동")
-            if log.activities.isEmpty {
-                Text("아직 주고받은 게 없어요").font(.subheadline).foregroundStyle(.secondary)
-            } else {
-                ForEach(log.activities.prefix(limit)) { a in
-                    HStack(alignment: .firstTextBaseline, spacing: 10) {
-                        Image(systemName: a.isError ? "exclamationmark.circle.fill" : "checkmark.circle")
-                            .foregroundStyle(a.isError ? Color.orange : Color.green)
-                        AdaptiveStack(spacing: 4) {
-                            Text(a.text).font(.subheadline)
-                            Spacer(minLength: 8)
-                            Text(a.time).font(.caption).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 0) {
+            SectionTitle(text: "최근 활동").cardRow()
+            VStack(alignment: .leading, spacing: UI.gap) {
+                if log.activities.isEmpty {
+                    Text("아직 주고받은 게 없어요").font(.subheadline).foregroundStyle(.secondary)
+                } else {
+                    ForEach(log.activities.prefix(limit)) { a in
+                        HStack(spacing: UI.gap) {
+                            RowIcon(symbol: a.isError ? "exclamationmark.circle.fill" : "checkmark.circle", color: a.isError ? .orange : .green)
+                            AdaptiveStack(spacing: UI.line) {
+                                Text(a.text).font(.body)
+                                Spacer(minLength: 8)
+                                Text(a.time).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+                            }
                         }
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("\(a.isError ? "문제, " : "")\(a.text), \(a.time)")
                     }
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel("\(a.isError ? "문제, " : "")\(a.text), \(a.time)")
                 }
             }
+            .cardRow(afterTitle: true)
         }
         .homeCard()
     }
@@ -254,7 +260,7 @@ struct KeepAliveCard: View {
     var tile = CGSize(width: 96, height: 72)
 
     var body: some View {
-        AdaptiveStack(spacing: 14) {
+        AdaptiveStack(spacing: UI.gap) {
             Group {
                 if let layer = pip.displayLayer {
                     PipLayerView(layer: layer).id(ObjectIdentifier(layer))
@@ -265,44 +271,36 @@ struct KeepAliveCard: View {
                 .frame(width: tile.width, height: tile.height)
                 .clipShape(RoundedRectangle(cornerRadius: 10))
                 .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: UI.line) {
                 Text("뒤에서 켜 두기").font(.headline)
-                Label {
-                    Text(pip.active ? "켜짐 · 앱을 닫아도 클립보드가 오가요"
-                         : !pip.supported ? "이 기기는 PIP를 지원하지 않아요"
-                         : !pip.wanted ? (PipKeeper.offByDefault ? "꺼 둠 · 켜면 화면이 저절로 안 잠겨요" : "꺼 둠 · 앱을 열어도 안 켜져요. 켜면 다음부터 저절로 켜져요")
-                         : pip.possible ? "꺼짐 · 켜면 작은 창이 뜨니 화면 끝으로 밀어 두세요" : "준비 중…")
-                        .foregroundStyle(.secondary)
-                } icon: {
-                    Image(systemName: pip.active ? "checkmark.circle.fill" : "circle")
-                        .foregroundStyle(pip.active ? Color.green : Color.secondary)
-                        .symbolSwap()
-                }
-                .font(.footnote)
+                if !detail.isEmpty { Text(detail).font(.subheadline).foregroundStyle(.secondary) }
             }
             .accessibilityElement(children: .combine)
             Spacer(minLength: 8)
             Toggle("뒤에서 켜 두기", isOn: Binding(get: { want ?? pip.active }, set: { on in
                 guard on != pip.active else { want = nil; return }
-                withAnimation(.snappy) { want = on }
+                withAnimation(UI.move) { want = on }
                 pip.start()
-                DispatchQueue.main.asyncAfter(deadline: .now() + 3) { withAnimation(.snappy) { want = nil } }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3) { withAnimation(UI.move) { want = nil } }
             }))
             .labelsHidden()
             .tint(.green)
             .disabled(!pip.supported)
+            .padding(.trailing, 2)
         }
-        .animation(.snappy, value: pip.active)
-        .onChange(of: pip.active) { _ in withAnimation(.snappy) { want = nil } }
+        .animation(UI.move, value: pip.active)
+        .onChange(of: pip.active) { _ in withAnimation(UI.move) { want = nil } }
+        .cardRow()
         .homeCard()
     }
 
     @State private var want: Bool?
-}
 
-private extension View {
-    @ViewBuilder func symbolSwap() -> some View {
-        if #available(iOS 17.0, *) { self.contentTransition(.symbolEffect(.replace)) } else { self }
+    private var detail: String {
+        if !pip.supported { return "이 기기는 PIP를 지원하지 않아요" }
+        if pip.active { return "" }
+        if !pip.wanted && PipKeeper.offByDefault { return "켜면 화면이 저절로 안 잠겨요" }
+        return pip.possible || !pip.wanted ? "" : "준비 중…"
     }
 }
 
@@ -313,26 +311,15 @@ struct HelpLinks: View {
     var body: some View {
         VStack(spacing: 0) {
             if let onboarding {
-                Button(action: onboarding) { row("사용 안내 다시 보기", "questionmark.circle") }
-                Divider().padding(.leading, 48)
+                Button(action: onboarding) { NavRow(symbol: "questionmark.circle", title: "사용 안내 다시 보기") }
+                CardDivider()
             }
-            NavigationLink { HelpView(phone: phone) } label: { row("도움말", "lightbulb") }
-            Divider().padding(.leading, 48)
-            NavigationLink { DiagnosticsView().environmentObject(EventLog.shared) } label: { row("진단 기록 보기", "stethoscope") }
+            NavigationLink { HelpView(phone: phone) } label: { NavRow(symbol: "lightbulb", title: "도움말") }
+            CardDivider()
+            NavigationLink { DiagnosticsView().environmentObject(EventLog.shared) } label: { NavRow(symbol: "stethoscope", title: "진단 기록 보기") }
         }
         .buttonStyle(.plain)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
-    }
-
-    private func row(_ title: String, _ symbol: String) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: symbol).frame(minWidth: 24).foregroundStyle(.tint).accessibilityHidden(true)
-            Text(title)
-            Spacer()
-            Image(systemName: "chevron.right").font(.footnote).foregroundStyle(.tertiary).accessibilityHidden(true)
-        }
-        .padding(16)
-        .contentShape(Rectangle())
+        .homeCard()
     }
 }
 
@@ -349,7 +336,7 @@ struct HelpView: View {
             ("여기서 튼 소리를 노트북으로 보내려면",
              "홈 「소리」에서 「보내기」를 고르고, 아래에 뜨는 목록에서 노트북을 고르세요. 이 기기는 조용해지고 노트북·다른 기기에서 나요. 「듣기」와 함께 켤 수는 없어요."),
             ("소리 크기는 어디서 바꿔요?",
-             "홈 「소리 › 볼륨 믹서」에서 노트북·기기·앱마다 바꿔요. 노트북 트레이 왼쪽 클릭 › 「볼륨 믹서…」도 같은 화면이에요."),
+             "홈 「소리 › 볼륨 믹서」에서 노트북·기기·앱마다 바꿔요. 기기 옆 ON·OFF를 누르면 그 기기에서 듣기가 켜지고 꺼져요(한 번이라도 들은 기기만 나와요). 노트북 트레이 왼쪽 클릭 › 「볼륨 믹서…」도 같은 화면이에요."),
             ("클립보드는 어떻게 오가요?",
              "글·사진을 복사하면 노트북으로, 노트북에서 복사하면 여기로 저절로 와요. 앱을 닫아도 오가게 하려면 홈의 「뒤에서 켜 두기」를 켜세요."),
             ("「붙여넣기 허용」 창이 계속 떠요",
@@ -378,11 +365,11 @@ struct HelpView: View {
     var body: some View {
         List {
             ForEach(items.indices, id: \.self) { i in
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: UI.line) {
                     Text(items[i].0).font(.headline)
                     Text(items[i].1).font(.subheadline).foregroundStyle(.secondary)
                 }
-                .padding(.vertical, 4)
+                .padding(.vertical, UI.line)
             }
         }
         .navigationTitle("도움말")

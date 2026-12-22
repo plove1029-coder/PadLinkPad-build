@@ -15,6 +15,7 @@ final class Speaker: ObservableObject {
     @Published private(set) var muted = false
     @Published private(set) var sending = false
     @Published private(set) var sendNote = ""
+    @Published private(set) var sendTarget = ""
     @Published private(set) var sendBusy = false
     @Published private(set) var sendWant = false
     private var restored = false
@@ -93,12 +94,14 @@ final class Speaker: ObservableObject {
         if v { start() } else { stop() }
     }
 
+    func clearSendNote() { sendNote = "" }
+
     func setSending(_ v: Bool) {
         guard !sendBusy else { return }
         sendBusy = true
         sendWant = v
         Task { [weak self] in
-            defer { Task { @MainActor in self?.sendBusy = false } }
+            defer { Task { @MainActor in if let self { withAnimation(UI.move) { self.sendBusy = false } } } }
             let name = UIDevice.current.userInterfaceIdiom == .phone ? "iPhone" : "iPad"
             do {
                 let data = try await LanClient.shared.fetch("SEND \(v ? 1 : 0) \(name) \(Self.model)")
@@ -107,7 +110,11 @@ final class Speaker: ObservableObject {
                 let note = text.count > 2 && (text.hasPrefix("1 ") || text.hasPrefix("0 ")) ? String(text.dropFirst(2)) : text
                 await MainActor.run {
                     if v && ok, self?.on == true { self?.set(false) }
-                    self?.sendNote = note; self?.sending = v && ok; self?.watchVolume(v && ok)
+                    self?.sendNote = v && !ok ? note : ""
+                    if ok, let a = note.firstIndex(of: "「"), let b = note.firstIndex(of: "」"), a < b {
+                        self?.sendTarget = String(note[note.index(after: a)..<b])
+                    }
+                    self?.sending = v && ok; self?.watchVolume(v && ok)
                 }
             } catch {
                 await MainActor.run { self?.sendNote = "노트북에 닿지 않아요" }
@@ -412,26 +419,26 @@ struct SoundCard: View {
         }
         if !speaker.playing {
             return Look(symbol: "speaker.slash.fill", color: .gray, title: "노트북 소리를 기다리는 중",
-                        detail: "노트북에서 음악을 틀면 \(output)에서도 함께 나요", spinner: false)
+                        detail: "", spinner: false)
         }
         if speaker.targetMs > 0 && abs(speaker.heardMs - speaker.targetMs) > 25 {
             return Look(symbol: "clock.arrow.2.circlepath", color: .orange, title: "맞추는 중",
                         detail: "\(speaker.heardMs) → \(speaker.targetMs)ms · 맞춰진 뒤에 들어 보세요", spinner: true)
         }
-        return Look(symbol: "checkmark.circle.fill", color: .green, title: "맞춰짐 · \(output)에서 나는 중",
-                    detail: "노트북·다른 기기와 같은 때 나요(들리기까지 \(speaker.heardMs)ms)", spinner: false)
+        return Look(symbol: "checkmark.circle.fill", color: .green, title: "\(output)에서 나는 중",
+                    detail: "", spinner: false)
     }
 
     private func trimRow(_ title: String, _ hint: String, _ value: Binding<Int>, _ range: ClosedRange<Int>) -> some View {
         Stepper(value: value, in: range, step: 5) {
             AdaptiveStack(spacing: 8) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title).font(.subheadline)
-                    Text(hint).font(.caption2).foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: UI.line) {
+                    Text(title).font(.body)
+                    Text(hint).font(.subheadline).foregroundStyle(.secondary)
                 }
-                Spacer(minLength: 4)
+                Spacer(minLength: 0)
                 Text("\(value.wrappedValue > 0 ? "+" : "")\(value.wrappedValue)ms")
-                    .font(.subheadline.monospacedDigit().weight(.semibold))
+                    .font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
             }
         }
         .accessibilityLabel(title)
@@ -445,37 +452,29 @@ struct SoundCard: View {
     }
 
     private func choose(_ m: Mode) {
-        switch m {
-        case .off:
-            if speaker.on { speaker.set(false) }
-            if speaker.sending { speaker.setSending(false) }
-        case .listen: speaker.set(true)
-        case .send: speaker.setSending(true)
-        }
-    }
-
-    private var subtitle: String {
-        if speaker.sendBusy { return speaker.sendWant ? "노트북이 받을 준비를 하는 중이에요" : "보내기를 끄는 중이에요" }
-        switch mode {
-        case .off: return "노트북 소리를 여기서 듣거나, 여기서 튼 소리를 노트북으로 보내요"
-        case .listen: return "노트북 소리를 이 \(Speaker.deviceName == "아이폰" ? "아이폰(연결된 블루투스 스피커)" : "아이패드")에서 같은 때 함께 내요"
-        case .send: return "여기서 튼 소리를 노트북·다른 기기에서 같은 때 내요. 이 기기는 조용해져요"
+        withAnimation(UI.move) {
+            speaker.clearSendNote()
+            switch m {
+            case .off:
+                if speaker.on { speaker.set(false) }
+                if speaker.sending { speaker.setSending(false) }
+            case .listen: speaker.set(true)
+            case .send: speaker.setSending(true)
+            }
         }
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 12) {
-                Group {
-                    if speaker.sendBusy { ProgressView() }
-                    else { Image(systemName: mode == .send ? "airplayaudio" : "hifispeaker.fill").font(.title3).foregroundStyle(.tint) }
-                }
-                .frame(minWidth: 28).accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("소리").font(.headline)
-                    Text(subtitle).font(.caption).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                SectionTitle(text: "소리")
+                if speaker.sendBusy {
+                    Text(speaker.sendWant ? "준비하는 중이에요" : "끄는 중이에요").font(.subheadline).foregroundStyle(.secondary)
+                        .fixedSize()
+                    ProgressView().controlSize(.small).accessibilityHidden(true)
                 }
             }
+            .cardRow()
             Picker("소리", selection: Binding(get: { mode }, set: { choose($0) })) {
                 Text("끔").tag(Mode.off).accessibilityLabel("끔")
                 Text("듣기").tag(Mode.listen).accessibilityLabel("노트북 소리를 여기서 듣기")
@@ -483,55 +482,56 @@ struct SoundCard: View {
             }
             .pickerStyle(.segmented)
             .disabled(speaker.sendBusy)
-            if mode == .listen && speaker.on { listenPart }
-            if mode == .send || !speaker.sendNote.isEmpty && !speaker.on { sendPart }
-            Divider()
-            mixerRow
+            .cardRow(afterTitle: true)
+            if mode == .listen && speaker.on {
+                CardDivider()
+                listenRow
+            }
+            if speaker.sending && !speaker.sendBusy {
+                CardDivider()
+                sendRow
+            } else if !speaker.sendNote.isEmpty && !speaker.sendBusy {
+                Text(speaker.sendNote).font(.subheadline).foregroundStyle(.secondary).cardRow(afterTitle: true)
+            }
+            CardDivider()
+            NavigationLink { MixerView() } label: { NavRow(symbol: "slider.horizontal.3", title: "볼륨 믹서") }
+                .buttonStyle(.plain)
+                .accessibilityHint("노트북·기기·앱 소리 크기를 한 화면에서 바꿔요")
         }
         .homeCard()
     }
 
-    private var listenPart: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Divider()
-            let l = look
-            HStack(spacing: 12) {
-                Group {
-                    if l.spinner { ProgressView() } else { Image(systemName: l.symbol).foregroundStyle(l.color) }
-                }
-                .font(.title3).frame(minWidth: 28)
-                .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(l.title).font(.subheadline.weight(.semibold))
-                    Text(l.detail).font(.caption).foregroundStyle(.secondary)
-                }
-                .accessibilityElement(children: .combine)
-                Spacer(minLength: 8)
-                Button { showAdjust = true } label: {
-                    Image(systemName: "info.circle").font(.title3).frame(width: 36, height: 36).contentShape(Rectangle())
-                }
-                .buttonStyle(.plain).foregroundStyle(.secondary)
-                .accessibilityLabel("기기 조정")
+    private var listenRow: some View {
+        let l = look
+        return HStack(spacing: UI.gap) {
+            RowIcon(symbol: l.symbol, color: l.color, busy: l.spinner)
+            VStack(alignment: .leading, spacing: UI.line) {
+                Text(l.title).font(.body)
+                if !l.detail.isEmpty { Text(l.detail).font(.subheadline).foregroundStyle(.secondary) }
             }
+            .accessibilityElement(children: .combine)
+            Spacer(minLength: 8)
+            InfoButton(name: "기기 조정") { showAdjust = true }
         }
+        .cardRow()
         .sheet(isPresented: $showAdjust) { adjustSheet }
     }
 
     @ViewBuilder private var adjustSheet: some View {
         let sheet = NavStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: UI.edge) {
                     Text("소리가 노트북·다른 기기와 안 맞으면 여기서 직접 맞출 수 있어요. 들어 보면서 5ms씩 옮겨 보세요.")
                         .font(.subheadline).foregroundStyle(.secondary)
                     trimRow("\(output) 맞추기", "늦게 들리면 +, 이르면 −", $speaker.deviceTrim, -300...300)
                     Divider()
                     trimRow("노트북 스피커 맞추기", "노트북이 늦게 들리면 −, 이르면 +", $laptopTrim, -100...100)
                     if !speaker.detail.isEmpty {
-                        Text(speaker.detail).font(.caption2).foregroundStyle(.secondary).textSelection(.enabled)
+                        Text(speaker.detail).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
-                .padding(20)
+                .padding(UI.edge)
             }
             .navigationTitle("기기 조정")
             .navigationBarTitleDisplayMode(.inline)
@@ -542,30 +542,14 @@ struct SoundCard: View {
         if #available(iOS 16.0, *) { sheet.presentationDetents([.medium, .large]) } else { sheet }
     }
 
-    private var sendPart: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Divider()
-            if !speaker.sendNote.isEmpty {
-                Text(speaker.sendNote).font(.caption).foregroundStyle(.secondary)
-            }
-            if speaker.sending {
-                Text("여기서 노트북을 고르세요").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                RoutePicker().frame(height: 44)
-            }
+    private var sendRow: some View {
+        HStack(spacing: UI.gap) {
+            RowIcon(symbol: "laptopcomputer")
+            Text("\(speaker.sendTarget.isEmpty ? "노트북" : speaker.sendTarget) 고르기").font(.body)
+                .lineLimit(1).minimumScaleFactor(0.8).truncationMode(.middle)
+            Spacer(minLength: 8)
+            RoutePicker().frame(width: 44, height: 44).padding(.vertical, -14).padding(.trailing, -12)
         }
-    }
-
-    private var mixerRow: some View {
-        NavigationLink { MixerView() } label: {
-            HStack(spacing: 12) {
-                Image(systemName: "slider.horizontal.3").font(.title3).foregroundStyle(.tint).frame(minWidth: 28).accessibilityHidden(true)
-                Text("볼륨 믹서").font(.subheadline)
-                Spacer(minLength: 8)
-                Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary).accessibilityHidden(true)
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityHint("노트북·기기·앱 소리 크기를 한 화면에서 바꿔요")
+        .cardRow()
     }
 }

@@ -1,0 +1,39 @@
+name: check
+on:
+  workflow_dispatch:
+    inputs:
+      only:
+        type: choice
+        default: all
+        options: [all, phone, se, pad]
+permissions:
+  contents: read
+concurrency:
+  group: check
+  cancel-in-progress: true
+jobs:
+  check:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: generate
+        run: |
+          brew install xcodegen
+          cd ios && xcodegen generate --spec check.yml
+      - name: check
+        env:
+          ONLY: ${{ inputs.only }}
+        run: |
+          X=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
+          if [ -n "$X" ]; then sudo xcode-select -s "$X"; fi
+          if [ "$ONLY" = all ]; then ONLY=""; fi
+          bash ios/check/run.sh "$ONLY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: check
+          path: /tmp/padlink-check
+          retention-days: 1

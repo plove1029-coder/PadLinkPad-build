@@ -1,0 +1,28 @@
+include: [project.yml]
+name: PadLinkPad
+targets:
+  PadLinkPadCheck:
+    type: bundle.ui-testing
+    platform: iOS
+    deploymentTarget: "16.4"
+    sources: [check/CheckTests.swift]
+    dependencies:
+      - target: PadLinkPad
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.plove.padlink.check
+        GENERATE_INFOPLIST_FILE: "YES"
+        TEST_TARGET_NAME: PadLinkPad
+        SWIFT_VERSION: "5.0"
+        CODE_SIGNING_ALLOWED: "NO"
+        CODE_SIGNING_REQUIRED: "NO"
+        CODE_SIGN_IDENTITY: ""
+schemes:
+  PadLinkPadCheck:
+    build:
+      targets:
+        PadLinkPad: all
+        PadLinkPadCheck: [test]
+    test:
+      config: Debug
+      targets: [PadLinkPadCheck]

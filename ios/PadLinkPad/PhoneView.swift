@@ -18,18 +18,19 @@ struct PhoneView: View {
     var body: some View {
         NavStack {
             ScrollView {
-                VStack(spacing: 16) {
+                VStack(spacing: UI.edge) {
                     statusHeader
                         .contentShape(Rectangle())
-                        .onTapGesture { if laptop && link.connected { withAnimation(.snappy) { showSend.toggle() } } }
+                        .onTapGesture { if laptop && link.connected { withAnimation(UI.move) { showSend.toggle() } } }
                         .accessibilityAction(named: showSend ? "보내기 닫기" : "파일·클립보드 보내기") {
-                            if laptop && link.connected { withAnimation(.snappy) { showSend.toggle() } }
+                            if laptop && link.connected { withAnimation(UI.move) { showSend.toggle() } }
                         }
                     if showSend && laptop && link.connected {
                         SendTiles(picking: $picking, link: link)
                             .transition(.move(edge: .top).combined(with: .opacity))
                     }
                     if let p = link.bleProgress { TransferRow(text: p.text, value: p.value) }
+                    if let t = AppExpiry.notice { NoticeRow(symbol: "exclamationmark.triangle.fill", text: t) }
                     if laptop {
                         if link.connected, pip.supported, !pip.active, pip.wanted || !PipKeeper.offByDefault {
                             NoticeRow(symbol: "pip", text: "뒤에서 켜 두기가 꺼져 있어 앱을 닫으면 클립보드가 멈춰요",
@@ -46,7 +47,7 @@ struct PhoneView: View {
                     }
                     HelpLinks(phone: true) { showOnboarding = true }
                 }
-                .padding(20)
+                .padding(UI.edge)
             }
             .background(Color(.systemGroupedBackground))
             .navigationTitle("PadLink")
@@ -103,15 +104,13 @@ struct PhoneView: View {
             let ok = link.wifi == .ok
             StatusHeader(symbol: ok ? "checkmark.circle.fill" : "exclamationmark.circle.fill", color: ok ? .green : .orange,
                          title: ok ? "노트북과 연결됨" : "블루투스로 연결됨",
-                         detail: ok ? ""
+                         detail: ok ? "Wi-Fi"
                                     : "Wi-Fi로는 노트북에 안 닿아요 · 글만 오가고 사진·파일·스피커로 쓰기는 같은 Wi-Fi에서 돼요",
-                         chips: [ok ? StatusChip(tone: .good, text: "Wi-Fi") : StatusChip(tone: .warn, text: "Wi-Fi 안 닿음 · 사진·파일 멈춤")]
-                                + StatusChip.expiry(),
-                         titleTrailing: link.deviceName.isEmpty ? "노트북" : link.deviceName, chipsInline: true)
+                         titleTrailing: link.deviceName.isEmpty ? "노트북" : link.deviceName)
         } else {
             StatusHeader(symbol: "antenna.radiowaves.left.and.right", color: .gray, title: "노트북 찾는 중",
                          detail: "노트북 PadLink가 켜져 있는지, 같은 Wi-Fi인지 확인해 주세요. 계속 안 되면 QR을 다시 찍어 주세요",
-                         spinner: true, chips: StatusChip.expiry(), actionTitle: "다시 연결") { link.reconnect() }
+                         spinner: true, actionTitle: "다시 연결") { link.reconnect() }
         }
     }
 

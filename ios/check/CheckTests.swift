@@ -1,0 +1,220 @@
+import XCTest
+
+final class CheckTests: XCTestCase {
+    private let env = ProcessInfo.processInfo.environment
+    private var dir: String { env["CHECK_DIR"] ?? "/tmp/padlink-check" }
+    private var device: String { env["CHECK_DEVICE"] ?? "device" }
+    private let app = XCUIApplication()
+    private let master = "마스터 (iPhone 13 Pro)"
+    private static var orders = 0
+
+    override func setUp() {
+        continueAfterFailure = true
+        order("reset")
+        app.launchArguments = ["-onboarded", "YES", "-AppleLanguages", "(ko)", "-AppleLocale", "ko_KR"]
+        app.launch()
+        connect()
+    }
+
+
+    func test1Home() {
+        check(text("노트북과 연결됨").exists, "홈: 노트북과 연결됨")
+        check(text("Paper Boats").waitForExistence(timeout: 10), "홈: 지금 곡이 보임")
+        sleep(1)
+        shot("home-1")
+        touchSizes("홈")
+        app.swipeUp()
+        sleep(1)
+        check(text("진단 기록 보기").exists, "홈: 맨 아래 진단 기록 보기까지 내려감")
+        shot("home-2")
+    }
+
+    func test2Sound() {
+        let send = segment("여기 소리를 노트북으로 보내기", "보내기"), listen = segment("노트북 소리를 여기서 듣기", "듣기"), off = segment("끔", "끔")
+        reveal(send)
+        guard send.exists else { check(false, "소리: 보내기 칸이 있음"); return }
+        send.tap()
+        check(text("준비하는 중이에요").waitForExistence(timeout: 2), "소리: 보내기를 누르면 준비하는 중 표시")
+        check(text("LAPTOP-ABC1234 고르기").waitForExistence(timeout: 8), "소리: 보내기가 켜지면 고를 이름이 뜸")
+        sleep(1)
+        shot("sound-send")
+        off.tap()
+        check(gone(text("LAPTOP-ABC1234 고르기"), 8), "소리: 끔을 누르면 보내기 줄이 사라짐")
+        sleep(1)
+        listen.tap()
+        check(text("나는 중").waitForExistence(timeout: 15), "소리: 듣기를 누르면 소리가 남")
+        sleep(1)
+        shot("sound-listen")
+        off.tap()
+        check(gone(text("나는 중"), 8), "소리: 끔을 누르면 듣기 줄이 사라짐")
+    }
+
+    func test3Mixer() {
+        guard openMixer() else { return }
+        shot("mixer")
+        touchSizes("믹서")
+        let bar = app.sliders[master]
+        check(value(bar) == 80, "믹서: 마스터가 노트북 값 80 (보인 값 \(value(bar)))")
+
+        order("record \(device)-slide")
+        sleep(1)
+        order("vol master - 90"); sleep(2)
+        order("vol master - 80"); sleep(2)
+        order("vol master - 20"); sleep(2)
+        order("stop")
+        check(value(bar) == 20, "믹서: 밖에서 바꾼 값 20을 따라옴 (보인 값 \(value(bar)))")
+
+        order("record \(device)-drag")
+        let w = bar.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5))
+        let from = w.withOffset(CGVector(dx: knob(bar, 20), dy: 0)), to = w.withOffset(CGVector(dx: knob(bar, 70), dy: 0))
+        from.press(forDuration: 0.1, thenDragTo: to, withVelocity: 80, thenHoldForDuration: 0.3)
+        sleep(1)
+        let let1 = value(bar)
+        sleep(2)
+        order("stop")
+        let let2 = value(bar), there = laptop(master)
+        check(abs(let1 - 70) <= 6, "믹서: 70까지 끌면 그 근처 (보인 값 \(let1))")
+        check(let1 == let2, "믹서: 놓은 뒤 되돌아가지 않음 (\(let1) → \(let2))")
+        check(let2 == there, "믹서: 노트북이 받은 값과 같음 (앱 \(let2), 노트북 \(there))")
+    }
+
+    func test4MixerSwitch() {
+        guard openMixer() else { return }
+        let sw = app.buttons["iPhone SE 스피커로 쓰기"]
+        check(sw.exists && sw.value as? String == "끔", "믹서: iPhone SE가 OFF")
+        sw.tap()
+        check(gone(sw, 1.5), "믹서: 누르면 도는 표시로 바뀜")
+        shot("mixer-busy")
+        check(sw.waitForExistence(timeout: 8) && sw.value as? String == "켬", "믹서: 켜지면 ON")
+        sleep(1)
+        check(app.sliders["iPhone SE"].exists, "믹서: 켜지면 막대가 펴짐")
+        shot("mixer-on")
+        sw.tap()
+        sleep(4)
+        check(sw.exists && sw.value as? String == "끔" && !app.sliders["iPhone SE"].exists, "믹서: 끄면 OFF 한 줄로 접힘")
+        let mute = app.buttons["\(master) 음소거"]
+        mute.tap()
+        check(app.buttons["\(master) 음소거 풀기"].waitForExistence(timeout: 3), "믹서: 음소거됨")
+        sleep(1)
+        shot("mixer-mute")
+        check(!app.buttons["iPhone 13 Pro 스피커로 쓰기"].exists, "믹서: AirPlay로 보내는 기기는 ON/OFF가 없음")
+    }
+
+    func test5Player() {
+        let song = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Paper Boats")).firstMatch
+        let any = song.waitForExistence(timeout: 10) ? song : text("Paper Boats")
+        reveal(any)
+        guard any.exists else { check(false, "음악: 지금 곡 줄이 있음"); return }
+        any.tap()
+        sleep(4)
+        shot("player")
+        check(app.state == .runningForeground, "음악: 큰 플레이어를 열어도 앱이 살아 있음")
+    }
+
+
+    private func openMixer() -> Bool {
+        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "볼륨 믹서")).firstMatch
+        reveal(row)
+        guard row.exists else { check(false, "홈: 볼륨 믹서 줄이 있음"); return false }
+        row.tap()
+        let ok = app.sliders[master].waitForExistence(timeout: 10)
+        check(ok, "믹서: 열리고 마스터 막대가 보임")
+        sleep(1)
+        return ok
+    }
+
+    private func connect() {
+        let ready = text("노트북과 연결됨")
+        var opened = false
+        for i in 0..<60 {
+            if ready.exists { return }
+            answerAlert()
+            if i >= 6, !opened, !app.alerts.firstMatch.exists {
+                opened = true
+                let json = "{\"port\":45991,\"token\":\"check\",\"hosts\":[\"127.0.0.1\"],\"name\":\"LAPTOP-ABC1234\"}"
+                app.open(URL(string: "padlink://lan?d=" + Data(json.utf8).base64EncodedString().replacingOccurrences(of: "=", with: ""))!)
+            }
+            usleep(500_000)
+        }
+        shot("not-connected")
+        check(false, "노트북에 붙음")
+    }
+
+    private func answerAlert() {
+        let sb = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let alert = sb.alerts.firstMatch
+        guard alert.exists else { return }
+        let title = alert.label
+        for n in ["전체 접근 허용", "모든 사진에 대한 접근 허용", "앱을 사용하는 동안 허용", "항상 허용으로 변경", "붙여넣기 허용", "허용", "확인", "열기",
+                  "Allow Full Access", "Allow Access to All Photos", "Allow While Using App", "Change to Always Allow", "Allow Paste", "Allow", "OK", "Open"] {
+            let b = alert.buttons[n]
+            if b.exists { b.tap(); info("권한 창: \(title) → \(n)"); usleep(500_000); return }
+        }
+        info("모르는 창: \(title) / \(alert.buttons.allElementsBoundByIndex.map(\.label))")
+        alert.buttons.allElementsBoundByIndex.last?.tap()
+    }
+
+    private func text(_ s: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", s)).firstMatch
+    }
+
+    private func segment(_ spoken: String, _ shown: String) -> XCUIElement {
+        let a = app.segmentedControls.buttons[spoken]
+        return a.exists ? a : app.segmentedControls.buttons[shown]
+    }
+
+    private func reveal(_ e: XCUIElement) {
+        for _ in 0..<4 where !(e.exists && e.isHittable) { app.swipeUp(velocity: .slow); usleep(600_000) }
+    }
+
+    private func gone(_ e: XCUIElement, _ seconds: Double) -> Bool {
+        let end = Date().addingTimeInterval(seconds)
+        while Date() < end { if !e.exists { return true }; usleep(100_000) }
+        return !e.exists
+    }
+
+    private func value(_ bar: XCUIElement) -> Int { Int((bar.value as? String ?? "").filter(\.isNumber)) ?? -1 }
+
+    private func knob(_ bar: XCUIElement, _ v: Double) -> Double { 18.5 + (bar.frame.width - 37) * v / 100 }
+
+    private func laptop(_ name: String) -> Int {
+        guard let d = FileManager.default.contents(atPath: dir + "/state.json"),
+              let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any], let rows = o["rows"] as? [[String: Any]] else { return -1 }
+        return rows.first { $0["name"] as? String == name }?["vol"] as? Int ?? -1
+    }
+
+    private func touchSizes(_ place: String) {
+        for b in app.buttons.allElementsBoundByIndex where b.isHittable {
+            let f = b.frame
+            if f.height < 43.5 || f.width < 27.5 { info("\(place): 누르는 넓이가 작음 「\(b.label)」 \(Int(f.width))×\(Int(f.height))") }
+        }
+    }
+
+    private func order(_ line: String) {
+        Self.orders += 1
+        let path = "\(dir)/cmd/\(String(format: "%.3f", Date().timeIntervalSince1970))-\(Self.orders)"
+        try? line.write(toFile: path + ".tmp", atomically: false, encoding: .utf8)
+        try? FileManager.default.moveItem(atPath: path + ".tmp", toPath: path + ".txt")
+        for _ in 0..<800 where FileManager.default.fileExists(atPath: path + ".txt") { usleep(50_000) }
+    }
+
+    private func shot(_ name: String) {
+        try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: "\(dir)/shots/\(device)-\(name).png"))
+    }
+
+    private func check(_ ok: Bool, _ what: String) {
+        note(ok ? "PASS" : "FAIL", what)
+        if !ok {
+            shot("fail-\(Self.orders)-\(what.filter { $0.isLetter || $0.isNumber }.prefix(16))")
+            XCTFail(what)
+        }
+    }
+
+    private func info(_ what: String) { note("INFO", what) }
+
+    private func note(_ kind: String, _ what: String) {
+        let path = dir + "/results.tsv", line = Data("\(kind)\t\(device)\t\(what)\n".utf8)
+        if let h = FileHandle(forWritingAtPath: path) { h.seekToEndOfFile(); h.write(line); try? h.close() }
+        else { FileManager.default.createFile(atPath: path, contents: line) }
+    }
+}

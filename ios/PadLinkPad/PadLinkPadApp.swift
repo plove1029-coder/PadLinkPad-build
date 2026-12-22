@@ -17,7 +17,11 @@ struct PadLinkPadApp: App {
 }
 
 private struct PadRoot: View {
+    #if targetEnvironment(simulator)
+    @StateObject private var link = Link(lan: true)
+    #else
     @StateObject private var link = Link()
+    #endif
     @StateObject private var log = EventLog.shared
 
     var body: some View {

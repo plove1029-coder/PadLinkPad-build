@@ -15,18 +15,19 @@ struct ContentView: View {
     var body: some View {
         NavStack {
             ScrollView {
-                VStack(spacing: 16) {
+                VStack(spacing: UI.edge) {
                     statusHeader
                         .contentShape(Rectangle())
-                        .onTapGesture { if link.connected { withAnimation(.snappy) { showSend.toggle() } } }
+                        .onTapGesture { if link.connected { withAnimation(UI.move) { showSend.toggle() } } }
                         .accessibilityAction(named: showSend ? "보내기 닫기" : "파일·클립보드 보내기") {
-                            if link.connected { withAnimation(.snappy) { showSend.toggle() } }
+                            if link.connected { withAnimation(UI.move) { showSend.toggle() } }
                         }
                     if showSend && link.connected {
                         SendTiles(picking: $picking, link: link)
                             .transition(.move(edge: .top).combined(with: .opacity))
                     }
                     if let p = link.bleProgress { TransferRow(text: p.text, value: p.value) }
+                    if let t = AppExpiry.notice { NoticeRow(symbol: "exclamationmark.triangle.fill", text: t) }
                     if link.connected, pip.supported, !pip.active, pip.wanted || !PipKeeper.offByDefault {
                         NoticeRow(symbol: "pip", text: "뒤에서 켜 두기가 꺼져 있어 앱을 닫으면 클립보드가 멈춰요",
                                   actionTitle: "켜기") { pip.start() }
@@ -38,7 +39,7 @@ struct ContentView: View {
                     KeepAliveCard(pip: pip, tile: CGSize(width: 120, height: 90))
                     HelpLinks(phone: false) { showOnboarding = true }
                 }
-                .padding(20)
+                .padding(UI.edge)
                 .frame(maxWidth: 640)
                 .frame(maxWidth: .infinity)
             }
@@ -95,14 +96,15 @@ struct ContentView: View {
         switch link.phase {
         case .connected:
             let wifiBad = link.wifi.isBad, bad = wifiBad || !link.hidOk
-            let detail = !link.hidOk ? "설정 › 블루투스에서 노트북을 눌러 연결해 보세요" : wifiBad ? wifiAdvice : ""
+            let detail = [link.hidOk ? "" : "설정 › 블루투스에서 노트북을 눌러 연결해 보세요", wifiBad ? wifiAdvice : ""]
+                .filter { !$0.isEmpty }.joined(separator: "\n")
             if link.wifi == .checking, link.hidOk {
                 return StatusLook(symbol: "antenna.radiowaves.left.and.right", color: .gray, title: "Wi-Fi를 확인하는 중이에요",
                                   detail: "", spinner: true, action: nil)
             }
             return StatusLook(symbol: bad ? "exclamationmark.circle.fill" : "checkmark.circle.fill", color: bad ? .orange : .green,
                               title: !link.hidOk ? "키보드·마우스 연결 안 됨" : wifiBad ? "연결됨 · 글만 오가요" : "노트북과 연결됨",
-                              detail: detail, spinner: false, action: wifiBad ? "Wi-Fi 다시 확인" : nil)
+                              detail: bad ? detail : paths, spinner: false, action: wifiBad ? "Wi-Fi 다시 확인" : nil)
         case .searching:
             return StatusLook(symbol: "antenna.radiowaves.left.and.right", color: .gray, title: "노트북 찾는 중",
                               detail: "노트북에서 PadLink를 켜 주세요", spinner: true, action: "다시 찾기")
@@ -141,21 +143,11 @@ struct ContentView: View {
     private var statusHeader: some View {
         let l = look
         return StatusHeader(symbol: l.symbol, color: l.color, title: l.title, detail: l.detail, spinner: l.spinner,
-                            chips: link.phase == .connected ? pathChips + expiryChips : expiryChips,
                             actionTitle: l.action, action: statusAction,
-                            titleTrailing: link.phase == .connected ? (link.deviceName.isEmpty ? "노트북" : link.deviceName) : "",
-                            chipsInline: link.phase == .connected)
+                            titleTrailing: link.phase == .connected ? (link.deviceName.isEmpty ? "노트북" : link.deviceName) : "")
     }
 
-    private var pathChips: [StatusChip] {
-        var c = [link.hidOk ? StatusChip(tone: .good, text: "키보드·마우스") : StatusChip(tone: .warn, text: "키보드·마우스 안 됨")]
-        switch link.wifi {
-        case .ok: c.append(StatusChip(tone: .good, text: "Wi-Fi"))
-        case .checking, .unknown: c.append(StatusChip(tone: .neutral, text: "Wi-Fi 확인 중"))
-        default: c.append(StatusChip(tone: .warn, text: "Wi-Fi 안 닿음 · 사진·파일 멈춤"))
-        }
-        return c
-    }
+    private var paths: String { "키보드·마우스, " + (link.wifi == .ok ? "Wi-Fi" : "Wi-Fi 확인 중") }
 
     private var wifiAdvice: String {
         switch link.wifi {
@@ -166,8 +158,6 @@ struct ContentView: View {
         default: return "사진·파일·확장 화면은 노트북과 같은 Wi-Fi에서 돼요"
         }
     }
-
-    private var expiryChips: [StatusChip] { StatusChip.expiry() }
 
 
     private var actions: some View {

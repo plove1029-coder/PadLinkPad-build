@@ -714,52 +714,50 @@ struct MusicCard: View {
     private var hasTrack: Bool { state == "playing" || state == "paused" }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 12) {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 0) {
                 Button { musicWithPlayer = false; showMusic = true } label: {
-                    HStack(spacing: 12) {
-                    Image("AppleMusicWordmark").resizable().scaledToFit().frame(height: 17)
-                        .padding(.leading, 3)
-                        .foregroundStyle(.primary)
-                        .accessibilityLabel("Apple Music")
+                    HStack(spacing: 0) {
+                        Image("AppleMusicWordmark").resizable().scaledToFit().frame(height: 17)
+                            .padding(.leading, 3)
+                            .foregroundStyle(.primary)
+                            .accessibilityLabel("Apple Music")
                         Spacer(minLength: 8)
                     }
+                    .frame(height: 44)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                Button { showAbout = true } label: {
-                    Image(systemName: "info.circle").font(.title3).frame(width: 36, height: 36).contentShape(Rectangle())
-                }
-                .buttonStyle(.plain).foregroundStyle(.secondary)
-                .accessibilityLabel("설명")
-                .alert("Apple Music", isPresented: $showAbout) {
-                    Button("확인", role: .cancel) {}
-                } message: {
-                    Text("노트북 Apple Music을 여기서 고르고 틀어요")
-                }
+                .padding(.vertical, -14)
+                InfoButton(name: "설명") { showAbout = true }
+                    .alert("Apple Music", isPresented: $showAbout) {
+                        Button("확인", role: .cancel) {}
+                    } message: {
+                        Text("노트북 Apple Music을 여기서 고르고 틀어요")
+                    }
             }
-            .padding(.top, -13)
-            .padding(.bottom, -11)
-            Divider()
+            .cardRow()
+            CardDivider()
             if hasTrack {
-                NowPlayingRow(art: 28) { musicWithPlayer = true; showMusic = true }
+                NowPlayingRow(art: UI.icon, card: true) { musicWithPlayer = true; showMusic = true }.cardRow()
             } else {
-                emptyRow
+                emptyRow.cardRow()
             }
             if hasTrack && !speaker.on && !speaker.sending && !speaker.sendBusy {
-                Button { speaker.set(true) } label: {
-                    HStack(spacing: 12) {
-                        Image(systemName: "hifispeaker").font(.title3).foregroundStyle(.tint).frame(minWidth: 28).accessibilityHidden(true)
-                        Text("이 \(Speaker.deviceName)에서도 듣기").font(.subheadline)
-                        Spacer(minLength: 8)
+                CardDivider()
+                Button { withAnimation(UI.move) { speaker.set(true) } } label: {
+                    HStack(spacing: UI.gap) {
+                        RowIcon(symbol: "hifispeaker")
+                        Text("이 \(Speaker.deviceName)에서도 듣기").font(.body)
                     }
+                    .cardRow()
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityHint("소리 카드의 「듣기」를 켜요")
             }
             if !music.note.isEmpty {
-                Text(music.note).font(.caption).foregroundStyle(.secondary)
+                Text(music.note).font(.subheadline).foregroundStyle(.secondary).cardRow(afterTitle: true)
             }
         }
         .homeCard()
@@ -773,11 +771,9 @@ struct MusicCard: View {
     }
 
     private var emptyRow: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "music.note.list").font(.title3).foregroundStyle(.tint).frame(minWidth: 28).accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(music.now == nil ? "노트북에 묻는 중" : "튼 곡이 없어요").font(.subheadline.weight(.semibold))
-            }
+        HStack(spacing: UI.gap) {
+            RowIcon(symbol: "music.note.list", busy: music.now == nil)
+            Text(music.now == nil ? "노트북에 묻는 중" : "튼 곡이 없어요").font(.body)
         }
         .accessibilityElement(children: .combine)
     }
@@ -786,9 +782,18 @@ struct MusicCard: View {
 struct NowPlayingRow: View {
     @ObservedObject var music = LaptopMusic.shared
     var art: CGFloat = 40
+    var card = false
     let open: () -> Void
 
     private var playing: Bool { music.now?.state == "playing" }
+    private var artist: String { music.now?.artistName ?? "" }
+    private var titleFont: Font { card ? .body : .subheadline.weight(.semibold) }
+
+    private func key(_ symbol: String) -> some View {
+        Image(systemName: symbol).font(.title3)
+            .frame(width: 36, height: card ? 44 : 36, alignment: card ? .trailing : .center)
+            .contentShape(Rectangle())
+    }
 
     var body: some View {
         HStack(spacing: 12) {
@@ -805,11 +810,13 @@ struct NowPlayingRow: View {
                 .clipShape(RoundedRectangle(cornerRadius: art * 0.16, style: .continuous))
                 .accessibilityHidden(true)
                 if music.loadingPlay {
-                    Text("로드 중…").font(.subheadline.weight(.semibold)).lineLimit(1)
+                    Text("로드 중…").font(titleFont).lineLimit(1)
                 } else {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(music.now?.title ?? "").font(.subheadline.weight(.semibold)).lineLimit(1)
-                        Text(music.now?.artistName ?? "").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    VStack(alignment: .leading, spacing: card ? UI.line : 2) {
+                        Text(music.now?.title ?? "").font(titleFont).lineLimit(1)
+                        if !artist.isEmpty {
+                            Text(artist).font(card ? .subheadline : .caption).foregroundStyle(.secondary).lineLimit(1)
+                        }
                     }
                 }
                 Spacer(minLength: 8)
@@ -819,14 +826,12 @@ struct NowPlayingRow: View {
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.isButton)
             .accessibilityHint("크게 열어요")
-            Button { music.key("toggle") } label: {
-                Image(systemName: playing ? "pause.fill" : "play.fill").font(.title3).frame(width: 36, height: 36).contentShape(Rectangle())
-            }
-            .accessibilityLabel(playing ? "일시정지" : "재생")
-            Button { music.key("next") } label: {
-                Image(systemName: "forward.fill").font(.title3).frame(width: 36, height: 36).contentShape(Rectangle())
-            }
-            .accessibilityLabel("다음 곡")
+            Button { music.key("toggle") } label: { key(playing ? "pause.fill" : "play.fill") }
+                .padding(.vertical, card ? -14 : 0)
+                .accessibilityLabel(playing ? "일시정지" : "재생")
+            Button { music.key("next") } label: { key("forward.fill") }
+                .padding(.vertical, card ? -14 : 0)
+                .accessibilityLabel("다음 곡")
         }
         .buttonStyle(.plain)
         .foregroundStyle(.primary)

@@ -14,6 +14,13 @@ enum AppExpiry {
         return plist["ExpirationDate"] as? Date
     }()
 
+    static var notice: String? {
+        guard let exp = date else { return nil }
+        let hours = exp.timeIntervalSinceNow / 3600
+        guard hours < warnHours else { return nil }
+        return hours >= 1 ? "앱 기한이 \(Int(hours))시간 남았어요. SideStore에서 갱신하세요" : "앱 기한이 곧 끝나요. SideStore에서 갱신하세요"
+    }
+
     static func scheduleReminder() {
         guard let exp = date else { return }
         let id = "padlink.expiry"
