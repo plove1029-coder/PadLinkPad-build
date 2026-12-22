@@ -10,6 +10,7 @@ fail() { note FAIL "$1" "$2"; grep -E "error:" "$3" | sort -u | head -40; exit 1
 xcodebuild -version > "$OUT/xcode.txt"
 
 if [ "$WHAT" = compile ]; then
+  xcodegen generate # 배포 빌드와 똑같은 프로젝트(project.yml)로 다시 만든다
   xcodebuild -project PadLinkPad.xcodeproj -scheme PadLinkPad -configuration Release -sdk iphoneos \
     -destination 'generic/platform=iOS' -derivedDataPath ../build -quiet \
     CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build > "$OUT/build.log" 2>&1 \
