@@ -133,11 +133,25 @@ final class CheckTests: XCTestCase {
 
 
     private func tapInPlayer(_ label: String) -> Bool {
-        let all = app.buttons.matching(NSPredicate(format: "label == %@", label)).allElementsBoundByIndex.map(\.frame)
-        info("음악: 「\(label)」 단추 \(all.count)개 " + all.map { "\(Int($0.width))×\(Int($0.height)) 자리 \(Int($0.midX)),\(Int($0.midY))" }.joined(separator: " · "))
-        guard let f = all.max(by: { $0.height < $1.height }), !f.isEmpty else { check(false, "음악: 큰 플레이어에 \(label) 단추가 있음"); return false }
+        guard let root = try? app.snapshot() else { check(false, "음악: \(label)을 찾으려 화면을 읽음"); return false }
+        func has(_ e: XCUIElementSnapshot) -> Bool { !buttons(label, in: e).isEmpty && inside(e).contains { $0.label == "플레이어 닫기" } }
+        var player: XCUIElementSnapshot = root
+        while let next = player.children.first(where: has) { player = next }
+        let mine = has(player) ? buttons(label, in: player) : [], all = buttons(label, in: root)
+        func spots(_ b: [XCUIElementSnapshot]) -> String { b.map { "\(Int($0.frame.midX)),\(Int($0.frame.midY))" }.joined(separator: " · ") }
+        info("음악: 「\(label)」 화면 전체에 \(all.count)개(\(spots(all))), 큰 플레이어에 \(mine.count)개(\(spots(mine)))")
+        guard mine.count == 1, let f = mine.first?.frame, !f.isEmpty else {
+            try? app.debugDescription.write(toFile: dir + "/tree.txt", atomically: true, encoding: .utf8)
+            check(false, "음악: 큰 플레이어에 \(label) 단추가 하나 있음")
+            return false
+        }
         app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: f.midX, dy: f.midY)).tap()
         return true
+    }
+
+    private func inside(_ e: XCUIElementSnapshot) -> [XCUIElementSnapshot] { [e] + e.children.flatMap { inside($0) } }
+    private func buttons(_ label: String, in e: XCUIElementSnapshot) -> [XCUIElementSnapshot] {
+        inside(e).filter { $0.elementType == .button && $0.label == label }
     }
 
     private func openMixer() -> Bool {

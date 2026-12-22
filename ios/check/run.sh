@@ -50,6 +50,7 @@ FAKE=$!
 START=$(date "+%Y-%m-%d %H:%M:%S")
 TEST_RUNNER_CHECK_DIR="$OUT" TEST_RUNNER_CHECK_DEVICE="$WHAT" xcodebuild -project PadLinkPad.xcodeproj -scheme PadLinkPadCheck \
   -destination "id=$ID" -derivedDataPath ../build test-without-building > "$OUT/test.log" 2>&1
+RC=$?
 grep -E "Test Case.*(passed|failed)|error:|crash" "$OUT/test.log" | cut -c1-240 | head -40
 echo "시험까지 ${SECONDS}초"
 xcrun simctl spawn "$ID" log show --style compact --start "$START" \
@@ -58,5 +59,10 @@ kill $FAKE
 
 cp ~/Library/Logs/DiagnosticReports/PadLinkPad*.ips "$OUT/" 2>/dev/null && note FAIL "$WHAT" "앱이 죽은 기록이 있음(.ips)"
 [ -s "$OUT/results.tsv" ] || note FAIL "$WHAT" "시험이 시작되지 않음(test.log)"
+if [ "$RC" != 0 ]; then
+  while IFS= read -r l; do note FAIL "$WHAT" "시험이 도중에 멈춤: $l"; done < <(grep -E "error: -\[" "$OUT/test.log" \
+    | grep -v " : failed - " | sed -E 's/.*error: -\[[^ ]+ ([^]]+)\] : /\1 /' | cut -c1-200 | sort -u | head -10)
+  grep -q "^FAIL" "$OUT/results.tsv" || note FAIL "$WHAT" "시험이 끝까지 돌지 못함(xcodebuild $RC, test.log)"
+fi
 rm -rf "$OUT/cmd"
 ! grep -q "^FAIL" "$OUT/results.tsv"
