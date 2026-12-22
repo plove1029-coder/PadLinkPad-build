@@ -19,10 +19,13 @@ if [ "$WHAT" = compile ]; then
   exit 0
 fi
 
+ONLY="-skip-testing:PadLinkPadCheck/CheckTests/test6Lab"
 case "$WHAT" in
   phone) TYPE="iPhone 13 Pro" ;;
   se) TYPE="iPhone SE (3rd generation)" ;;
   pad) TYPE="iPad Pro (12.9-inch) (5th generation)" ;;
+  lab) TYPE="iPhone 13 Pro"; ONLY="-only-testing:PadLinkPadCheck/CheckTests/test6Lab" ;;
+  labpad) TYPE="iPad Pro (12.9-inch) (5th generation)"; ONLY="-only-testing:PadLinkPadCheck/CheckTests/test6Lab" ;;
 esac
 
 RT=$(xcrun simctl list runtimes -j | python3 -c '
@@ -36,7 +39,7 @@ echo "$ID" > "$OUT/udid"
 BOOT=$!
 
 xcodebuild -project PadLinkPad.xcodeproj -scheme PadLinkPadCheck -configuration Debug -sdk iphonesimulator \
-  -destination 'generic/platform=iOS Simulator' -derivedDataPath ../build -quiet ARCHS=arm64 build-for-testing > "$OUT/build.log" 2>&1 \
+  -destination 'generic/platform=iOS Simulator' -derivedDataPath ../build -quiet ARCHS=arm64 COMPILER_INDEX_STORE_ENABLE=NO build-for-testing > "$OUT/build.log" 2>&1 \
   || fail "$WHAT" "시뮬레이터용 컴파일 실패" "$OUT/build.log"
 wait $BOOT
 echo "컴파일·켜기 ${SECONDS}초"
@@ -50,7 +53,7 @@ python3 check/fake_laptop.py "$OUT" > "$OUT/fake.log" 2>&1 &
 FAKE=$!
 START=$(date "+%Y-%m-%d %H:%M:%S")
 TEST_RUNNER_CHECK_DIR="$OUT" TEST_RUNNER_CHECK_DEVICE="$WHAT" xcodebuild -project PadLinkPad.xcodeproj -scheme PadLinkPadCheck \
-  -destination "id=$ID" -derivedDataPath ../build test-without-building > "$OUT/test.log" 2>&1
+  -destination "id=$ID" -derivedDataPath ../build "$ONLY" test-without-building > "$OUT/test.log" 2>&1
 grep -E "Test Case.*(passed|failed)|error:|crash" "$OUT/test.log" | cut -c1-240 | head -40
 echo "시험까지 ${SECONDS}초"
 xcrun simctl spawn "$ID" log show --style compact --start "$START" \

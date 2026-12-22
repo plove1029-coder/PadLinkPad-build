@@ -1,21 +1,19 @@
 name: check
+run-name: check ${{ inputs.what }} ${{ inputs.id }}
 on:
   workflow_dispatch:
     inputs:
       what:
-        default: '["compile","phone","se","pad"]'
+        default: compile
+      mac:
+        default: macos-15
+      id:
+        default: manual
 permissions:
   contents: read
-concurrency:
-  group: check
-  cancel-in-progress: true
 jobs:
   check:
-    strategy:
-      fail-fast: false
-      matrix:
-        what: ${{ fromJSON(inputs.what) }}
-    runs-on: macos-15
+    runs-on: ${{ inputs.mac }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -27,7 +25,7 @@ jobs:
           cd ios && xcodegen generate --spec check.yml
       - name: check
         env:
-          WHAT: ${{ matrix.what }}
+          WHAT: ${{ inputs.what }}
         run: |
           X=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
           if [ -n "$X" ]; then sudo xcode-select -s "$X"; fi
@@ -35,6 +33,6 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
-          name: check-${{ matrix.what }}
+          name: check
           path: /tmp/padlink-check
           retention-days: 1

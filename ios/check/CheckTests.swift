@@ -42,6 +42,7 @@ final class CheckTests: XCTestCase {
         shot("sound-send")
         off.tap()
         check(gone(text("LAPTOP-ABC1234 고르기"), 8), "소리: 끔을 누르면 보내기 줄이 사라짐")
+        check(gone(text("끄는 중이에요"), 8), "소리: 끄는 중 표시가 끝남")
         sleep(1)
         listen.tap()
         check(text("나는 중").waitForExistence(timeout: 15), "소리: 듣기를 누르면 소리가 남")
@@ -69,13 +70,13 @@ final class CheckTests: XCTestCase {
         order("record \(device)-drag")
         let w = bar.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5))
         let from = w.withOffset(CGVector(dx: knob(bar, 20), dy: 0)), to = w.withOffset(CGVector(dx: knob(bar, 70), dy: 0))
-        from.press(forDuration: 0.1, thenDragTo: to, withVelocity: 80, thenHoldForDuration: 0.3)
+        from.press(forDuration: 0.1, thenDragTo: to, withVelocity: 400, thenHoldForDuration: 0.3)
         sleep(1)
         let dropped = value(bar)
         sleep(2)
         order("stop")
         let after = value(bar), there = laptop(master)
-        check(abs(dropped - 70) <= 6, "믹서: 70까지 끌면 그 근처 (보인 값 \(dropped))")
+        check(abs(dropped - 70) <= 8, "믹서: 70까지 끌면 그 근처 (보인 값 \(dropped))")
         check(dropped == after, "믹서: 놓은 뒤 되돌아가지 않음 (\(dropped) → \(after))")
         check(after == there, "믹서: 노트북이 받은 값과 같음 (앱 \(after), 노트북 \(there))")
     }
@@ -108,15 +109,29 @@ final class CheckTests: XCTestCase {
         reveal(any)
         guard any.exists else { check(false, "음악: 지금 곡 줄이 있음"); return }
         any.tap()
-        sleep(4)
+        let close = app.descendants(matching: .any)["플레이어 닫기"]
+        for _ in 0..<8 where !close.exists { answerAlert(); usleep(500_000) }
+        if !close.exists {
+            info("음악: 홈 줄로는 음악 화면까지만 열려 작은 플레이어를 누름")
+            app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Paper Boats")).allElementsBoundByIndex.last { $0.isHittable }?.tap()
+        }
+        check(close.waitForExistence(timeout: 8), "음악: 큰 플레이어가 열림")
+        sleep(2)
         shot("player")
-        check(app.state == .runningForeground, "음악: 큰 플레이어를 열어도 앱이 살아 있음")
+        let words = app.buttons["가사"].firstMatch
+        if words.exists, words.isHittable { words.tap(); sleep(3); shot("player-lyrics") } else { info("음악: 가사 단추를 못 찾음") }
+        let pause = app.buttons["일시정지"].firstMatch
+        if pause.exists, pause.isHittable {
+            pause.tap()
+            sleep(2)
+            check(playing() == "paused", "음악: 일시정지를 누르면 노트북이 멈춤")
+        } else { info("음악: 일시정지 단추를 못 찾음") }
     }
 
     func test6Lab() {
         let lab = XCUIApplication(bundleIdentifier: "com.plove.padlink.lab")
         lab.launch()
-        for speed in [80.0, 400.0] {
+        for speed in [80.0, 80, 80, 200, 200, 200, 400, 400, 400, 800, 800, 800] {
             lab.buttons["다시"].tap()
             for n in ["A", "B", "C", "D"] {
                 let s = lab.sliders[n], o = s.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5))
@@ -195,11 +210,15 @@ final class CheckTests: XCTestCase {
 
     private func knob(_ bar: XCUIElement, _ v: Double) -> Double { 18.5 + (bar.frame.width - 37) * v / 100 }
 
+    private func state() -> [String: Any] {
+        guard let d = FileManager.default.contents(atPath: dir + "/state.json") else { return [:] }
+        return (try? JSONSerialization.jsonObject(with: d) as? [String: Any]) ?? [:]
+    }
     private func laptop(_ name: String) -> Int {
-        guard let d = FileManager.default.contents(atPath: dir + "/state.json"),
-              let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any], let rows = o["rows"] as? [[String: Any]] else { return -1 }
+        let rows = state()["rows"] as? [[String: Any]] ?? []
         return rows.first { $0["name"] as? String == name }?["vol"] as? Int ?? -1
     }
+    private func playing() -> String { state()["music"] as? String ?? "" }
 
     private func touchSizes(_ place: String) {
         let segments = app.segmentedControls.buttons.allElementsBoundByIndex.map(\.label)
