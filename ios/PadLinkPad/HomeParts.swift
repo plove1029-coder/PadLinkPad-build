@@ -27,6 +27,24 @@ struct CardDivider: View {
     var body: some View { Divider().padding(.horizontal, UI.edge) }
 }
 
+struct PhraseText: View {
+    private let plain: String
+    private let joined: String
+    @Environment(\.dynamicTypeSize) private var size
+
+    init(_ text: String) {
+        let parts = text.components(separatedBy: "|")
+        plain = parts.joined(separator: " ")
+        joined = parts.map { $0.replacingOccurrences(of: " ", with: "\u{A0}") }.joined(separator: " ")
+    }
+
+    var body: some View {
+        Text(size.isAccessibilitySize ? plain : joined)
+            .multilineTextAlignment(.center)
+            .accessibilityLabel(plain)
+    }
+}
+
 struct RowIcon: View {
     let symbol: String
     var color = Color.accentColor
@@ -330,7 +348,7 @@ struct HelpView: View {
     private var items: [(String, String)] {
         var a: [(String, String)] = [
             ("노트북 음악은 어떻게 틀어요?",
-             "홈 「노트북 음악 › Apple Music」에서 찾아 누르면 노트북 Apple Music에서 틀어요. 곡 옆 … 에서 「바로 다음에 틀기」도 돼요. 단축어를 만들어 두었으면 Apple Music 앱 공유 › 「노트북에서 틀기」, 시리에게 「노트북에서 틀어줘」로도 틀어요."),
+             "홈 「Apple Music」에서 찾아 누르면 노트북 Apple Music에서 틀어요. 곡 옆 … 에서 「바로 다음에 틀기」도 돼요. 단축어를 만들어 두었으면 Apple Music 앱 공유 › 「노트북에서 틀기」, 시리에게 「노트북에서 틀어줘」로도 틀어요."),
             ("노트북 소리를 여기서 들으려면",
              "홈 「소리」에서 「듣기」를 고르세요. 노트북·다른 기기와 같은 때 나요. 어긋나게 들리면 상태 줄 오른쪽 ⓘ(기기 조정)에서 맞추세요."),
             ("여기서 튼 소리를 노트북으로 보내려면",

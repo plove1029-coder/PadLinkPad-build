@@ -1305,7 +1305,7 @@ struct MusicPlayer: View {
         } else if !music.queueNote.isEmpty && music.queueAuto != false {
             Text(music.queueNote).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
         } else if music.queueAuto == true {
-            Text("대기 곡이 끝나면 비슷한 음악을 이어 틀어요").font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            PhraseText("대기 곡이 끝나면|비슷한 음악을 이어 틀어요").font(.subheadline).foregroundStyle(.secondary)
         } else {
             (Text("음악을 계속 재생하려면 ") + Text(Image(systemName: "infinity")) + Text(" 자동 재생을 켜세요"))
                 .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
@@ -2839,8 +2839,7 @@ struct MusicBrowser: View {
                 if (r.items ?? []).isEmpty {
                     VStack(spacing: 4) {
                         Text("‘\(searched)’에 대한 결과 없음").font(.title3.weight(.semibold)).multilineTextAlignment(.center)
-                        Text("철자를 확인하거나 새로운 검색을 시도하십시오.").font(.subheadline).foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
+                        PhraseText("철자를 확인하거나|새로운 검색을 시도하십시오.").font(.subheadline).foregroundStyle(.secondary)
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 40)

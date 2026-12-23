@@ -18,6 +18,33 @@ final class CheckTests: XCTestCase {
     }
 
 
+    func test1Guide() {
+        let base = app.launchArguments
+        for (size, tag) in [("L", ""), ("S", "-small"), ("XXXL", "-large")] {
+            if size != "L" {
+                app.terminate()
+                app.launchArguments = base + ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategory\(size)"]
+                app.launch()
+                connect()
+            }
+            let open = app.buttons["사용 안내 다시 보기"]
+            for _ in 0..<2 { reveal(open) }
+            guard open.exists else { check(false, "안내\(tag): 다시 보기 단추가 있음"); continue }
+            open.tap()
+            check(text("노트북과 연결하기").waitForExistence(timeout: 5), "안내\(tag): 첫 장이 열림")
+            sleep(1)
+            shot("guide-1\(tag)")
+            for (n, title) in [(2, "권한 허용"), (3, "뒤에서 켜 두기")] {
+                app.buttons["다음"].tap()
+                sleep(1)
+                check(text(title).exists, "안내\(tag): \(n)장 \(title)")
+                shot("guide-\(n)\(tag)")
+            }
+            app.buttons["시작하기"].tap()
+            check(gone(app.buttons["시작하기"], 5), "안내\(tag): 시작하기를 누르면 닫힘")
+        }
+    }
+
     func test1Home() {
         check(text("노트북과 연결됨").exists, "홈: 노트북과 연결됨")
         check(text("Paper Boats").waitForExistence(timeout: 10), "홈: 지금 곡이 보임")
