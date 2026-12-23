@@ -129,11 +129,13 @@ final class CheckTests: XCTestCase {
         shot("player-lyrics")
         let hidden = seen("일시정지", 12) { $0 == 0 }
         check(hidden, "음악: 가사를 보면 조종이 저절로 숨음")
+        sleep(1)
         shot("player-lyrics-hidden")
         guard hidden else { return }
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8)).tap()
         check(seen("일시정지", 6) { $0 > 0 }, "음악: 아래쪽을 누르면 조종이 다시 뜸")
         check(playing() == "playing", "음악: 다시 띄운 손은 다른 것을 누르지 않음(노트북 \(playing()))")
+        sleep(1)
         shot("player-lyrics-back")
     }
 
