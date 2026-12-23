@@ -51,6 +51,7 @@ final class CheckTests: XCTestCase {
         sleep(1)
         shot("home-1")
         touchSizes("홈")
+        oneLine("홈")
         app.swipeUp()
         sleep(1)
         check(text("진단 기록 보기").exists, "홈: 맨 아래 진단 기록 보기까지 내려감")
@@ -66,6 +67,7 @@ final class CheckTests: XCTestCase {
         check(text("LAPTOP-ABC1234 고르기").waitForExistence(timeout: 8), "소리: 보내기가 켜지면 고를 이름이 뜸")
         sleep(1)
         shot("sound-send")
+        oneLine("소리(보내기)")
         off.tap()
         check(gone(text("LAPTOP-ABC1234 고르기"), 8), "소리: 끔을 누르면 보내기 줄이 사라짐")
         check(gone(text("끄는 중이에요"), 8), "소리: 끄는 중 표시가 끝남")
@@ -74,6 +76,7 @@ final class CheckTests: XCTestCase {
         check(text("나는 중").waitForExistence(timeout: 15), "소리: 듣기를 누르면 소리가 남")
         sleep(1)
         shot("sound-listen")
+        oneLine("소리(듣기)")
         off.tap()
         check(gone(text("나는 중"), 8), "소리: 끔을 누르면 듣기 줄이 사라짐")
     }
@@ -82,6 +85,7 @@ final class CheckTests: XCTestCase {
         guard openMixer() else { return }
         shot("mixer")
         touchSizes("믹서")
+        oneLine("믹서")
         let bar = app.sliders[master]
         check(value(bar) == 80, "믹서: 마스터가 노트북 값 80 (보인 값 \(value(bar)))")
 
@@ -117,6 +121,7 @@ final class CheckTests: XCTestCase {
         sleep(1)
         check(app.sliders["iPhone SE"].exists, "믹서: 켜지면 막대가 펴짐")
         shot("mixer-on")
+        oneLine("믹서(켬)")
         sw.tap()
         sleep(4)
         check(sw.exists && sw.value as? String == "끔" && !app.sliders["iPhone SE"].exists, "믹서: 끄면 OFF 한 줄로 접힘")
@@ -284,6 +289,15 @@ final class CheckTests: XCTestCase {
             let f = b.frame
             if f.height < 40 || f.width < 27.5 { info("\(place): 누르는 넓이가 작음 「\(b.label)」 \(Int(f.width))×\(Int(f.height))") }
         }
+    }
+
+    private func oneLine(_ place: String) {
+        let titles = app.navigationBars.staticTexts.allElementsBoundByIndex.map(\.label)
+        let folded = app.staticTexts.allElementsBoundByIndex.filter {
+            let s = $0.label
+            return s.count <= 24 && !s.contains(",") && !s.hasSuffix("요") && !s.hasSuffix(".") && !titles.contains(s) && $0.frame.height > 34
+        }
+        check(folded.isEmpty, "\(place): 이름과 숫자가 모두 한 줄" + folded.map { " 「\($0.label)」 \(Int($0.frame.height))pt" }.joined())
     }
 
     private func order(_ line: String) {
