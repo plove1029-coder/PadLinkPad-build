@@ -112,6 +112,7 @@ final class PipKeeper: NSObject, ObservableObject {
         displayLayer?.flush()
         displayLayer?.controlTimebase = nil
         displayLayer = nil
+        drawn = nil
         possible = false
         startWhenPossible = false
         log("PIP 레이어 치움(꺼 둠)")
@@ -163,28 +164,18 @@ final class PipKeeper: NSObject, ObservableObject {
         }
     }
 
+    private var drawn: (key: String, pixel: CVPixelBuffer)?
     private func render() {
         guard let displayLayer else { return }
-        let size = CGSize(width: 240, height: 180)
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 5
         let on = connected()
         let half = on && wifiBad()
-        let dot: UIColor = half ? .systemOrange : on ? .systemGreen : .systemGray
-        let image = UIGraphicsImageRenderer(size: size, format: format).image { ctx in
-            UIColor(white: 0.08, alpha: 1).setFill()
-            ctx.fill(CGRect(origin: .zero, size: size))
-            dot.setFill()
-            UIBezierPath(ovalIn: CGRect(x: 20, y: 24, width: 18, height: 18)).fill()
-            let title: [NSAttributedString.Key: Any] = [.font: UIFont.boldSystemFont(ofSize: 30), .foregroundColor: UIColor.white]
-            ("PadLink" as NSString).draw(at: CGPoint(x: 50, y: 14), withAttributes: title)
-            let body: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 20), .foregroundColor: UIColor.white]
-            (statusText() as NSString).draw(in: CGRect(x: 20, y: 70, width: 210, height: 50), withAttributes: body)
-            let state: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 18),
-                                                        .foregroundColor: on ? dot : UIColor.lightGray]
-            ((half ? "블루투스만 연결됨" : on ? "연결됨" : "연결 해제됨") as NSString).draw(at: CGPoint(x: 20, y: 128), withAttributes: state)
+        let text = statusText()
+        let key = "\(on)\(half)\(text)"
+        if drawn?.key != key {
+            guard let pixel = Self.pixelBuffer(from: picture(text, on: on, half: half)) else { log("PIP 그림 버퍼 만들기 실패"); return }
+            drawn = (key, pixel)
         }
-        guard let buffer = Self.sampleBuffer(from: image) else { log("PIP 그림 버퍼 만들기 실패"); return }
+        guard let pixel = drawn?.pixel, let buffer = Self.sampleBuffer(pixel) else { log("PIP 그림 버퍼 만들기 실패"); return }
         if displayLayer.status == .failed {
             log("표시 레이어 오류: \(displayLayer.error?.localizedDescription ?? "?") — 다시 시작")
             displayLayer.flush()
@@ -192,7 +183,27 @@ final class PipKeeper: NSObject, ObservableObject {
         displayLayer.enqueue(buffer)
     }
 
-    private static func sampleBuffer(from image: UIImage) -> CMSampleBuffer? {
+    private func picture(_ text: String, on: Bool, half: Bool) -> UIImage {
+        let size = CGSize(width: 240, height: 180)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 5
+        let dot: UIColor = half ? .systemOrange : on ? .systemGreen : .systemGray
+        return UIGraphicsImageRenderer(size: size, format: format).image { ctx in
+            UIColor(white: 0.08, alpha: 1).setFill()
+            ctx.fill(CGRect(origin: .zero, size: size))
+            dot.setFill()
+            UIBezierPath(ovalIn: CGRect(x: 20, y: 24, width: 18, height: 18)).fill()
+            let title: [NSAttributedString.Key: Any] = [.font: UIFont.boldSystemFont(ofSize: 30), .foregroundColor: UIColor.white]
+            ("PadLink" as NSString).draw(at: CGPoint(x: 50, y: 14), withAttributes: title)
+            let body: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 20), .foregroundColor: UIColor.white]
+            (text as NSString).draw(in: CGRect(x: 20, y: 70, width: 210, height: 50), withAttributes: body)
+            let state: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 18),
+                                                        .foregroundColor: on ? dot : UIColor.lightGray]
+            ((half ? "블루투스만 연결됨" : on ? "연결됨" : "연결 해제됨") as NSString).draw(at: CGPoint(x: 20, y: 128), withAttributes: state)
+        }
+    }
+
+    private static func pixelBuffer(from image: UIImage) -> CVPixelBuffer? {
         guard let cg = image.cgImage else { return nil }
         let w = cg.width, h = cg.height
         var pb: CVPixelBuffer?
@@ -207,7 +218,10 @@ final class PipKeeper: NSObject, ObservableObject {
             ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
         }
         CVPixelBufferUnlockBaseAddress(pixel, [])
+        return pixel
+    }
 
+    private static func sampleBuffer(_ pixel: CVPixelBuffer) -> CMSampleBuffer? {
         var fmt: CMVideoFormatDescription?
         CMVideoFormatDescriptionCreateForImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: pixel, formatDescriptionOut: &fmt)
         guard let format = fmt else { return nil }

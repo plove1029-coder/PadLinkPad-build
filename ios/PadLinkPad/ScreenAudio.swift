@@ -82,6 +82,14 @@ final class ScreenAudio {
         return Int((actual ?? 0) / 1000)
     }
 
+    private var resting = false
+    private func setResting(_ r: Bool) {
+        guard resting != r else { return }
+        resting = r
+        try? AVAudioSession.sharedInstance().setPreferredIOBufferDuration(r ? 0.04 : 0.005)
+        event("스피커로 쓰기: \(r ? "조용해서 쉼" : "다시 소리"), 출력 묶음 \(Int(AVAudioSession.sharedInstance().ioBufferDuration * 1000))ms")
+    }
+
     private func pushPCM(_ b: ArraySlice<UInt8>) {
         let i = b.startIndex
         guard b.count > 13 else { return }
@@ -91,6 +99,7 @@ final class ScreenAudio {
         guard rate > 0, b[i + 12] == 2, ready(rate) else { return }
         guard let format else { return }
         let frames = (b.count - 13) / 4
+        setResting(frames == 0)
         guard frames > 0, let buf = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames)) else { return }
         buf.frameLength = AVAudioFrameCount(frames)
         let l = buf.floatChannelData![0], r = buf.floatChannelData![1]
@@ -121,6 +130,7 @@ final class ScreenAudio {
         var laptopUs: Int64 = 0
         for k in 0..<8 { laptopUs = laptopUs << 8 | Int64(b[i + k]) }
         guard ready(48000), let format else { return }
+        setResting(false)
         if opusConv == nil { opusConv = AVAudioConverter(from: of, to: format) }
         guard let conv = opusConv else { return }
         let n = b.count - 8
@@ -329,6 +339,7 @@ final class ScreenAudio {
         node.stop()
         if engine.isRunning { engine.stop() }
         format = nil
+        resting = false
         lock.lock(); queued = 0; rate = 1; ages = []; actual = nil; wantS = 0; needUs = 0; errMin = .max; errN = 0; dropLeft = 0; hubSync = false; lock.unlock()
     }
 }

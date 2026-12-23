@@ -153,10 +153,14 @@ class Client(socketserver.StreamRequestHandler):
         self.wfile.write(b"OK\n")
         self.frame(10, b"300")
         stop = threading.Event()
-        t0 = time.monotonic()
 
         def tone():
             n, rate, size = 0, 48000, 480
+            for _ in range(2):
+                try: self.frame(6, struct.pack(">qIB", 0, rate, 2) + b"\0")
+                except OSError: return
+                time.sleep(0.5)
+            t0 = time.monotonic()
             while not stop.is_set():
                 due = t0 + n * size / rate
                 if (w := due - time.monotonic()) > 0: time.sleep(w)
