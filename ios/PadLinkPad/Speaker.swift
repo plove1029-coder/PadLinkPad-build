@@ -158,6 +158,7 @@ final class Speaker: ObservableObject {
     }
 
     func listClosed() {
+        event("소리 나갈 곳: 목록 닫힘")
         listOpen = false
         if !sending { leaveSoon() }
         sayRefusal()
