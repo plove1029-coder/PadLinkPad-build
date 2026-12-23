@@ -64,40 +64,50 @@ final class CheckTests: XCTestCase {
     }
 
     func test2Sound() {
-        let send = segment("여기 소리를 노트북으로 보내기", "노트북으로"), listen = segment("노트북 소리를 여기서 듣기", "여기서 듣기"), off = segment("끔", "끔")
-        reveal(send)
-        guard send.exists else { check(false, "소리: 노트북으로 칸이 있음"); return }
-        send.tap()
-        check(text("준비하는 중이에요").waitForExistence(timeout: 2), "소리: 노트북으로를 누르면 준비하는 중 표시")
-        let pick = text("LAPTOP-ABC1234 고르기")
-        check(pick.waitForExistence(timeout: 8), "소리: 노트북으로가 켜지면 고를 이름이 뜸")
-        sleep(1)
-        shot("sound-send")
-        oneLine("소리(노트북으로)")
-        if pick.exists {
-            let at = CGPoint(x: pick.frame.minX + 2, y: pick.frame.midY)
-            let over = app.buttons.allElementsBoundByIndex.filter { $0.frame.contains(at) }
-            info("소리: 고르기 줄 왼쪽 끝을 덮는 단추" + (over.isEmpty ? " 없음" : over.map { " 「\($0.label)」 \(Int($0.frame.width))×\(Int($0.frame.height))" }.joined()))
-            pick.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.5)).tap()
-            sleep(2)
-            shot("sound-pick")
-            app.navigationBars.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-            sleep(1)
-        }
-        reveal(off)
-        off.tap()
-        check(gone(pick, 8), "소리: 끔을 누르면 고르기 줄이 사라짐")
-        check(gone(text("끄는 중이에요"), 8), "소리: 끄는 중 표시가 끝남")
+        let listen = app.switches["노트북 소리 듣기"], pick = app.staticTexts["소리 나갈 곳"]
+        reveal(pick)
+        guard listen.exists, pick.exists else { check(false, "소리: 듣기 스위치와 소리 나갈 곳 줄이 있음"); return }
+        check(app.staticTexts[device == "pad" ? "iPad" : "iPhone"].exists, "소리: 나갈 곳에 이 기기 이름이 보임")
+        let at = CGPoint(x: pick.frame.minX + 2, y: pick.frame.midY)
+        let over = app.buttons.allElementsBoundByIndex.filter { $0.frame.contains(at) }
+        info("소리: 나갈 곳 줄 왼쪽 끝을 덮는 단추" + (over.isEmpty ? " 없음" : over.map { " 「\($0.label)」 \(Int($0.frame.width))×\(Int($0.frame.height))" }.joined()))
+        let before = sends()
+        pick.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.5)).tap()
+        sleep(2)
+        shot("sound-pick")
+        check(sends() > before, "소리: 목록을 열면 노트북에 준비를 부탁함")
+        app.navigationBars.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         sleep(1)
         listen.tap()
-        check(text("나는 중").waitForExistence(timeout: 15), "소리: 여기서 듣기를 누르면 소리가 남")
+        check(text("나는 중").waitForExistence(timeout: 15), "소리: 스위치를 켜면 소리가 남")
         sleep(2)
         _ = gone(text("맞추는 중"), 10)
         shot("sound-listen")
-        oneLine("소리(여기서 듣기)")
-        off.tap()
-        check(gone(text("나는 중"), 8), "소리: 끔을 누르면 나는 중 줄이 사라짐")
+        oneLine("소리(듣기)")
+        listen.tap()
+        check(gone(text("나는 중"), 8), "소리: 스위치를 끄면 나는 중 줄이 사라짐")
+        check(sends() > before + 1, "소리: 고르지 않고 닫으면 10초 뒤 준비를 거둠")
+
+        app.terminate()
+        app.launchArguments += ["-checkOutput", "LAPTOP-ABC1234", "-speakerOn", "YES"]
+        app.launch()
+        connect()
+        reveal(pick)
+        check(app.staticTexts["LAPTOP-ABC1234"].waitForExistence(timeout: 5), "소리: 나갈 곳에 노트북 이름이 보임")
+        sleep(1)
+        shot("sound-send")
+        oneLine("소리(노트북으로)")
+        check(!text("나는 중").exists, "소리: 노트북으로 나가는 동안은 듣지 않음")
+        listen.tap()
+        sleep(2)
+        shot("sound-cutting")
+        check(!listen.isEnabled, "소리: 끊는 동안 스위치가 잠김")
+        check(text("바꾼 뒤 켜 주세요").waitForExistence(timeout: 12), "소리: 못 끊으면 할 일을 알려 줌")
+        sleep(1)
+        shot("sound-cut-failed")
     }
+
+    private func sends() -> Int { (state()["counts"] as? [String: Any])?["SEND"] as? Int ?? 0 }
 
     func test3Mixer() {
         guard openMixer() else { return }
@@ -281,11 +291,6 @@ final class CheckTests: XCTestCase {
 
     private func text(_ s: String) -> XCUIElement {
         app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", s)).firstMatch
-    }
-
-    private func segment(_ spoken: String, _ shown: String) -> XCUIElement {
-        let a = app.segmentedControls.buttons[spoken]
-        return a.exists ? a : app.segmentedControls.buttons[shown]
     }
 
     private func reveal(_ e: XCUIElement) {

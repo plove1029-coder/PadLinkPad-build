@@ -743,7 +743,7 @@ struct MusicCard: View {
             } else {
                 emptyRow.cardRow()
             }
-            if hasTrack && !speaker.on && !speaker.sending && !speaker.sendBusy {
+            if hasTrack && !speaker.on && !speaker.sending && !speaker.cutting {
                 CardDivider()
                 Button { withAnimation(UI.move) { speaker.set(true) } } label: {
                     HStack(spacing: UI.gap) {
@@ -754,7 +754,7 @@ struct MusicCard: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityHint("소리 카드의 「여기서 듣기」를 켜요")
+                .accessibilityHint("소리 카드의 「노트북 소리 듣기」를 켜요")
             }
             if !music.note.isEmpty {
                 Text(music.note).font(.subheadline).foregroundStyle(.secondary).cardRow(afterTitle: true)
@@ -1626,7 +1626,7 @@ struct MusicPlayer: View {
                     .frame(width: 44, height: 44)
                     .foregroundStyle(Color.white.opacity(0.3))
                     .accessibilityLabel("소리 나갈 곳")
-                    .accessibilityValue("스피커로 쓰기를 켜면 고를 수 있어요")
+                    .accessibilityValue("노트북 소리 듣기를 켜면 고를 수 있어요")
             }
         }
         .overlay(alignment: .bottom) {

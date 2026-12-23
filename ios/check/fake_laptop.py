@@ -34,7 +34,7 @@ counts = {}
 def save():
     tmp = os.path.join(OUT, "state.tmp")
     with open(tmp, "w", encoding="utf-8") as f:
-        json.dump({"rows": rows, "music": music["state"]}, f, ensure_ascii=False)
+        json.dump({"rows": rows, "music": music["state"], "counts": counts}, f, ensure_ascii=False)
     os.replace(tmp, os.path.join(OUT, "state.json"))
 
 
@@ -127,6 +127,7 @@ class Client(socketserver.StreamRequestHandler):
             if r is None: self.wfile.write(b"NO\n")
             else: self.ok(json.dumps(r, ensure_ascii=False).encode())
         elif cmd == "SEND":
+            with lock: save()  # 시험이 요청 수를 센다(목록을 열면 1 list, 안 고르고 닫으면 0 left)
             time.sleep(4 if rest[0] == "1" else 1)
             self.ok(("1 소리 출력에서 「LAPTOP-ABC1234」를 고르세요" if rest[0] == "1" else "1 보내기를 끝냈어요").encode())
         elif cmd == "SENDVOL":

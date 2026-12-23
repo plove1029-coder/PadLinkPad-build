@@ -76,6 +76,40 @@ struct NavRow: View {
     }
 }
 
+struct ChoiceRow: View {
+    let symbol: String
+    let title: String
+    let value: String
+
+    var body: some View {
+        HStack(spacing: UI.gap) {
+            RowIcon(symbol: symbol)
+            AdaptiveStack(spacing: 8) {
+                Text(title).font(.body).lineLimit(1).layoutPriority(1)
+                Spacer(minLength: 0)
+                Text(value).font(.subheadline).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Image(systemName: "chevron.up.chevron.down").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary).accessibilityHidden(true)
+        }
+        .cardRow()
+        .contentShape(Rectangle())
+    }
+}
+
+struct RowSwitch: View {
+    let title: String
+    let isOn: Binding<Bool>
+
+    var body: some View {
+        Toggle(title, isOn: isOn)
+            .labelsHidden()
+            .tint(.green)
+            .padding(.trailing, 2)
+            .frame(height: UI.edge)
+    }
+}
+
 struct EndButton<Label: View>: View {
     let action: () -> Void
     @ViewBuilder let label: () -> Label
@@ -299,18 +333,14 @@ struct KeepAliveRow: View {
             }
             .accessibilityHidden(true)
             Spacer(minLength: 8)
-            Toggle("뒤에서 켜 두기", isOn: Binding(get: { want ?? pip.active }, set: { on in
+            RowSwitch(title: "뒤에서 켜 두기", isOn: Binding(get: { want ?? pip.active }, set: { on in
                 guard on != pip.active else { want = nil; return }
                 withAnimation(UI.move) { want = on }
                 pip.start()
                 DispatchQueue.main.asyncAfter(deadline: .now() + 3) { withAnimation(UI.move) { want = nil } }
             }))
-            .labelsHidden()
-            .tint(.green)
             .disabled(!pip.supported)
             .accessibilityHint(detail)
-            .padding(.trailing, 2)
-            .frame(height: UI.edge)
         }
         .animation(UI.move, value: pip.active)
         .onChange(of: pip.active) { _ in withAnimation(UI.move) { want = nil } }
@@ -360,9 +390,9 @@ struct HelpView: View {
             ("노트북 음악은 어떻게 틀어요?",
              "홈 「Apple Music」에서 찾아 누르면 노트북 Apple Music에서 틀어요. 곡 옆 … 에서 「바로 다음에 재생」도 돼요. 단축어를 만들어 두었으면 Apple Music 앱 공유 › 「노트북에서 틀기」, 시리에게 「노트북에서 틀어줘」로도 틀어요."),
             ("노트북 소리를 여기서 들으려면",
-             "홈 「소리」에서 「여기서 듣기」를 고르세요. 노트북·다른 기기와 같은 때 나요. 어긋나게 들리면 상태 줄 오른쪽 ⓘ(기기 조정)에서 맞추세요."),
+             "홈 「소리」에서 「노트북 소리 듣기」를 켜세요. 노트북·다른 기기와 같은 때 나요. 어긋나게 들리면 상태 줄 오른쪽 ⓘ(기기 조정)에서 맞추세요."),
             ("여기서 튼 소리를 노트북으로 보내려면",
-             "홈 「소리」에서 「노트북으로」를 고르고, 아래에 생긴 줄을 눌러 목록에서 노트북을 고르세요. 이 기기는 조용해지고 노트북·다른 기기에서 나요. 「여기서 듣기」와 함께 켤 수는 없어요."),
+             "홈 「소리」에서 「소리 나갈 곳」을 눌러 목록에서 노트북 이름을 고르세요. 제어 센터에서 골라도 똑같아요. 이 기기는 조용해지고 노트북·다른 기기에서 나요. 그만두려면 같은 목록에서 \(device)\(phone ? "을" : "를") 고르세요. 「노트북 소리 듣기」와는 하나만 쓸 수 있어서, 하나를 켜면 다른 하나는 꺼져요."),
             ("소리 크기는 어디서 바꿔요?",
              "홈 「소리 › 볼륨 믹서」에서 노트북·기기·앱마다 바꿔요. 기기 옆 ON·OFF를 누르면 그 기기에서 듣기가 켜지고 꺼져요(한 번이라도 들은 기기만 나와요). 노트북 트레이 왼쪽 클릭 › 「볼륨 믹서…」도 같은 화면이에요."),
             ("클립보드는 어떻게 오가요?",
@@ -374,7 +404,7 @@ struct HelpView: View {
             ("뒤에서 켜 두기(PIP) 창이 거슬려요",
              "작은 창을 화면 왼쪽이나 오른쪽 끝으로 밀면 숨겨져요. 숨겨도 계속 동작해요."),
             ("학교처럼 Wi-Fi가 이상한 곳",
-             "기기끼리 막힌 Wi-Fi에서도 글 클립보드는 블루투스로 오가요. 사진·파일·\(phone ? "스피커로 쓰기" : "확장 화면·스피커로 쓰기")는 Wi-Fi가 꼭 있어야 하니 아이폰 핫스팟에 둘 다 연결하세요. 못 받은 사진·파일은 Wi-Fi가 닿으면 다시 받아요."),
+             "기기끼리 막힌 Wi-Fi에서도 글 클립보드는 블루투스로 오가요. 사진·파일·\(phone ? "노트북 소리 듣기" : "확장 화면·노트북 소리 듣기")는 Wi-Fi가 꼭 있어야 하니 아이폰 핫스팟에 둘 다 연결하세요. 못 받은 사진·파일은 Wi-Fi가 닿으면 다시 받아요."),
             ("앱이 안 열려요(기한 지남)",
              "SideStore를 열고 PadLink를 갱신(Refresh)하세요. LocalDevVPN이 켜져 있어야 해요. 갱신 뒤에는 LocalDevVPN을 꺼야 Wi-Fi 길이 열려요."),
         ]

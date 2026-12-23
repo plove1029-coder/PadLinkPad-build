@@ -13,12 +13,10 @@ final class Speaker: ObservableObject {
     @Published private(set) var heardMs = 0
     @Published private(set) var targetMs = 0
     @Published private(set) var muted = false
+    @Published private(set) var outName = Speaker.kind
     @Published private(set) var sending = false
+    @Published private(set) var cutting = false
     @Published private(set) var sendNote = ""
-    @Published private(set) var sendTarget = ""
-    @Published private(set) var sendArrived = false
-    @Published private(set) var sendBusy = false
-    @Published private(set) var sendWant = false
     private var restored = false
     private var sent: [String: Int] = [:]
     static func synced(_ k: String) -> Bool { k == laptopTrimKey || k.hasPrefix("speakerDeviceTrim.") || k.hasPrefix("speakerOutLat.") }
@@ -55,6 +53,7 @@ final class Speaker: ObservableObject {
     private var target = 0
 
     static var deviceName: String { UIDevice.current.userInterfaceIdiom == .phone ? "아이폰" : "아이패드" }
+    static let kind = UIDevice.current.userInterfaceIdiom == .phone ? "iPhone" : "iPad"
 
     static let model: String = {
         var u = utsname()
@@ -80,106 +79,138 @@ final class Speaker: ObservableObject {
         loadTrim()
         NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] _ in
             self?.loadTrim()
+            self?.checkOutput()
+        }
+        NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            guard let self else { return }
+            self.checkOutput()
+            self.lastVol = -1
+            self.reportVolume(AVAudioSession.sharedInstance().outputVolume)
         }
         audio.toPadUs = { [weak self] laptopUs in
             guard let self, let off = self.stats.offset() else { return nil }
             return laptopUs - off
         }
-        if on { DispatchQueue.main.async { self.start() } }
+        DispatchQueue.main.async {
+            self.checkOutput()
+            if self.on { self.start() }
+        }
     }
 
     func set(_ v: Bool) {
-        if v && sending { setSending(false) }
+        if v && sending { cutThenListen(); return }
         on = v
         UserDefaults.standard.set(v, forKey: "speakerOn")
         if v { start() } else { stop() }
     }
 
+
+    private var sendTarget = ""
+    private var listOpen = false
+    private var asked = false
+    private var refusal = "", outAtOpen = ""
+    private var leaving: Task<Void, Never>?
+
     func clearSendNote() { sendNote = "" }
 
-    func setSending(_ v: Bool) {
-        guard !sendBusy else { return }
-        sendBusy = true
-        sendWant = v
-        Task { [weak self] in
-            defer { Task { @MainActor in if let self { withAnimation(UI.move) { self.sendBusy = false } } } }
-            let name = UIDevice.current.userInterfaceIdiom == .phone ? "iPhone" : "iPad"
-            do {
-                let data = try await LanClient.shared.fetch("SEND \(v ? 1 : 0) \(name) \(Self.model)")
-                let text = String(decoding: data, as: UTF8.self)
-                let ok = text.hasPrefix("1 ")
-                let note = text.count > 2 && (text.hasPrefix("1 ") || text.hasPrefix("0 ")) ? String(text.dropFirst(2)) : text
-                await MainActor.run {
-                    if v && ok, self?.on == true { self?.set(false) }
-                    self?.sendNote = v && !ok ? note : ""
-                    if ok, let a = note.firstIndex(of: "「"), let b = note.firstIndex(of: "」"), a < b {
-                        self?.sendTarget = String(note[note.index(after: a)..<b])
-                    }
-                    self?.sending = v && ok; self?.watchVolume(v && ok)
-                }
-            } catch {
-                await MainActor.run { self?.sendNote = "노트북에 닿지 않아요" }
+    private func checkOutput() {
+        let out = AVAudioSession.sharedInstance().currentRoute.outputs.first
+        let check = UserDefaults.standard.string(forKey: "checkOutput")
+        let type = check == nil ? out?.portType : .airPlay
+        let port = (check ?? out?.portName ?? "").replacingOccurrences(of: "\u{A0}", with: " ")
+        let own = port.isEmpty || port == "\u{0}" || type == .builtInSpeaker || type == .builtInReceiver
+        let name = own ? Self.kind : port
+        let there = !own && (type == .airPlay && (port == LanClient.shared.laptopName || port == sendTarget)
+                             || type == .bluetoothA2DP && port == sendTarget)
+        guard name != outName || there != sending else { return }
+        event("소리 나갈 곳: 「\(name)」\(there ? " = 노트북" : "")")
+        let turned = there != sending
+        withAnimation(UI.move) {
+            outName = name
+            sending = there
+            if there { sendNote = "" }
+            if there && on { set(false); event("스피커로 쓰기: 소리가 노트북으로 나가기 시작해 끔") }
+        }
+        guard turned else { return }
+        watchVolume(there && type == .bluetoothA2DP)
+        if !there { leaveSoon() }
+    }
+
+    func listOpened() {
+        listOpen = true
+        leaving?.cancel()
+        refusal = ""
+        outAtOpen = outName
+        withAnimation(UI.move) { sendNote = "" }
+        Task { @MainActor [weak self] in
+            guard let data = try? await LanClient.shared.fetch("SEND 1 \(Self.kind) \(Self.model) list"), let self else { return }
+            let text = String(decoding: data, as: UTF8.self)
+            if text.hasPrefix("1 ") {
+                self.asked = true
+                if let a = text.firstIndex(of: "「"), let b = text.firstIndex(of: "」"), a < b { self.sendTarget = String(text[text.index(after: a)..<b]) }
+                self.checkOutput()
+                if !self.listOpen && !self.sending { self.leaveSoon() }
+            } else if text.hasPrefix("0 ") {
+                self.refusal = String(text.dropFirst(2))
+                if !self.listOpen { self.sayRefusal() }
+            }
+        }
+    }
+
+    func listClosed() {
+        listOpen = false
+        if !sending { leaveSoon() }
+        sayRefusal()
+    }
+
+    private func sayRefusal() {
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            guard let self, !self.listOpen, !self.sending, !self.refusal.isEmpty, self.outName == self.outAtOpen else { return }
+            withAnimation(UI.move) { self.sendNote = self.refusal }
+        }
+    }
+
+    private func leaveSoon() {
+        leaving?.cancel()
+        leaving = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 10_000_000_000)
+            guard !Task.isCancelled, let self, self.asked, !self.sending, !self.listOpen else { return }
+            self.asked = false
+            _ = try? await LanClient.shared.fetch("SEND 0 \(Self.kind) \(Self.model) left")
+        }
+    }
+
+    private func cutThenListen() {
+        guard !cutting else { return }
+        cutting = true
+        sendNote = ""
+        event("스피커로 쓰기: 노트북으로 나가는 중이라 끊고 켬")
+        Task { @MainActor [weak self] in
+            let told = (try? await LanClient.shared.fetch("SEND 0 \(Self.kind) \(Self.model) air")) != nil
+            for _ in 0..<40 {
+                guard told, let self, self.sending else { break }
+                try? await Task.sleep(nanoseconds: 200_000_000)
+                self.checkOutput()
+            }
+            guard let self else { return }
+            withAnimation(UI.move) {
+                self.cutting = false
+                if self.sending { self.sendNote = "소리 나갈 곳을 \(Self.kind == "iPad" ? "iPad로" : "iPhone으로") 바꾼 뒤 켜 주세요" } else { self.set(true) }
             }
         }
     }
 
     private var volObs: NSKeyValueObservation?
     private var lastVol: Float = -1
-    private var routeObs: NSObjectProtocol?
-    private func fullVolumeOnLaptop(_ on: Bool) {
-        if let o = routeObs { NotificationCenter.default.removeObserver(o); routeObs = nil }
-        checkArrived()
-        guard on else { return }
-        let apply: () -> Void = { [weak self] in
-            guard let self, self.sending,
-                  AVAudioSession.sharedInstance().currentRoute.outputs.contains(where: { $0.portType == .bluetoothA2DP }),
-                  AVAudioSession.sharedInstance().outputVolume < 0.999 else { return }
-            SystemVolume.shared.set(1)
-            event("노트북으로 소리 보내기: 이 기기 볼륨 100%로(노트북 음악과 같은 크기)")
-        }
-        apply()
-        routeObs = NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] _ in
-            self?.checkArrived()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { apply() }
-        }
-    }
-
-    private func checkArrived() {
-        let out = AVAudioSession.sharedInstance().currentRoute.outputs.first
-        let name = (out?.portName ?? "").replacingOccurrences(of: "\u{A0}", with: " ")
-        let there = sending && (out?.portType == .airPlay || out?.portType == .bluetoothA2DP) && name == sendTarget
-        if sending { event("노트북으로 소리 보내기: 나가는 곳 「\(name)」 \(there ? "= 노트북" : "(노트북 아님, 고를 이름 「\(sendTarget)」)")") }
-        guard there != sendArrived else { return }
-        withAnimation(UI.move) { sendArrived = there }
-    }
-
-    func laptopWantsOn() {
-        guard !on else { return }
-        if sending || sendBusy { event("스피커로 쓰기: 노트북이 켜라 했지만 노트북으로 보내기 중이라 둠"); return }
-        set(true)
-        event("스피커로 쓰기: 노트북이 켬(시리·볼륨 믹서)")
-    }
-
-    func laptopEndedSend() {
-        guard sending, !sendBusy else { return }
-        sending = false
-        watchVolume(false)
-        sendNote = "노트북이 보내기를 끝냈어요"
-        event("노트북으로 소리 보내기: 노트북이 끝냄 → 토글 끔")
-    }
-
-    private var activeObs: NSObjectProtocol?
 
     private func watchVolume(_ on: Bool) {
         volObs?.invalidate(); volObs = nil; lastVol = -1
-        if let o = activeObs { NotificationCenter.default.removeObserver(o); activeObs = nil }
-        fullVolumeOnLaptop(on)
         guard on else { return }
-        activeObs = NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
-            guard let self else { return }
-            self.checkArrived()
-            self.lastVol = -1
-            self.reportVolume(AVAudioSession.sharedInstance().outputVolume)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            guard let self, self.volObs != nil, AVAudioSession.sharedInstance().outputVolume < 0.999 else { return }
+            SystemVolume.shared.set(1)
+            event("노트북으로 소리 보내기: 이 기기 볼륨 100%로(노트북 음악과 같은 크기)")
         }
         volObs = AVAudioSession.sharedInstance().observe(\.outputVolume, options: [.initial, .new]) { [weak self] s, _ in
             let v = s.outputVolume
@@ -187,19 +218,24 @@ final class Speaker: ObservableObject {
         }
     }
     private func reportVolume(_ v: Float) {
-        guard sending, volObs != nil, abs(v - lastVol) > 0.001 else { return }
+        guard volObs != nil, abs(v - lastVol) > 0.001 else { return }
         lastVol = v
-        Task { [weak self] in
-            guard let data = try? await LanClient.shared.fetch("SENDVOL \(String(format: "%.3f", v))"),
-                  String(decoding: data, as: UTF8.self) == "0" else { return }
-            await MainActor.run {
-                guard let self, self.sending, !self.sendBusy else { return }
-                self.sending = false
-                self.watchVolume(false)
-                self.sendNote = "노트북이 보내기를 끝냈어요"
-            }
-        }
+        Task { _ = try? await LanClient.shared.fetch("SENDVOL \(String(format: "%.3f", v))") }
     }
+
+    func laptopWantsOn() {
+        guard !on else { return }
+        if sending || cutting { event("스피커로 쓰기: 노트북이 켜라 했지만 노트북으로 보내기 중이라 둠"); return }
+        set(true)
+        event("스피커로 쓰기: 노트북이 켬(시리·볼륨 믹서)")
+    }
+
+    func laptopEndedSend() {
+        guard sending else { return }
+        event("노트북으로 소리 보내기: 노트북이 끝냄")
+        checkOutput()
+    }
+
 
     private func start() {
         guard task == nil else { return }
@@ -397,19 +433,28 @@ final class Speaker: ObservableObject {
 struct RoutePicker: UIViewRepresentable {
     var tint: UIColor? = nil
     var active: UIColor? = nil
+    var onList: ((Bool) -> Void)? = nil
 
     func makeUIView(context: Context) -> AVRoutePickerView {
         let v = AVRoutePickerView()
         if let tint { v.tintColor = tint }
         v.activeTintColor = active ?? .tintColor
         v.prioritizesVideoDevices = false
+        v.delegate = context.coordinator
         return v
     }
     func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
+    func makeCoordinator() -> Watcher { Watcher(onList) }
+
+    final class Watcher: NSObject, AVRoutePickerViewDelegate {
+        private let onList: ((Bool) -> Void)?
+        init(_ onList: ((Bool) -> Void)?) { self.onList = onList }
+        func routePickerViewWillBeginPresentingRoutes(_ routePickerView: AVRoutePickerView) { onList?(true) }
+        func routePickerViewDidEndPresentingRoutes(_ routePickerView: AVRoutePickerView) { onList?(false) }
+    }
 }
 
 struct SoundCard: View {
-    enum Mode: Hashable { case off, listen, send }
     @ObservedObject var speaker = Speaker.shared
     @AppStorage(Speaker.laptopTrimKey) private var laptopTrim = -25
     @State private var showAdjust = false
@@ -459,51 +504,25 @@ struct SoundCard: View {
         .accessibilityHint(hint)
     }
 
-    private var mode: Mode {
-        if speaker.sendBusy { return speaker.sendWant ? .send : speaker.on ? .listen : .off }
-        return speaker.sending ? .send : speaker.on ? .listen : .off
-    }
-
-    private func choose(_ m: Mode) {
-        withAnimation(UI.move) {
-            speaker.clearSendNote()
-            switch m {
-            case .off:
-                if speaker.on { speaker.set(false) }
-                if speaker.sending { speaker.setSending(false) }
-            case .listen: speaker.set(true)
-            case .send: speaker.setSending(true)
-            }
-        }
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 8) {
-                SectionTitle(text: "소리")
-                if speaker.sendBusy {
-                    Text(speaker.sendWant ? "준비하는 중이에요" : "끄는 중이에요").font(.subheadline).foregroundStyle(.secondary)
-                        .fixedSize()
-                    ProgressView().controlSize(.small).accessibilityHidden(true)
-                }
+            SectionTitle(text: "소리").cardRow()
+            HStack(spacing: UI.gap) {
+                RowIcon(symbol: "laptopcomputer", busy: speaker.cutting)
+                Text("노트북 소리 듣기").font(.body).accessibilityHidden(true)
+                Spacer(minLength: 8)
+                RowSwitch(title: "노트북 소리 듣기", isOn: Binding(get: { speaker.on || speaker.cutting }, set: { v in
+                    withAnimation(UI.move) { speaker.clearSendNote(); speaker.set(v) }
+                }))
+                .disabled(speaker.cutting)
             }
-            .cardRow()
-            Picker("소리", selection: Binding(get: { mode }, set: { choose($0) })) {
-                Text("끔").tag(Mode.off).accessibilityLabel("끔")
-                Text("여기서 듣기").tag(Mode.listen).accessibilityLabel("노트북 소리를 여기서 듣기")
-                Text("노트북으로").tag(Mode.send).accessibilityLabel("여기 소리를 노트북으로 보내기")
-            }
-            .pickerStyle(.segmented)
-            .disabled(speaker.sendBusy)
             .cardRow(afterTitle: true)
-            if mode == .listen && speaker.on {
-                CardDivider()
-                listenRow
-            }
-            if speaker.sending && !speaker.sendBusy {
-                CardDivider()
-                sendRow
-            } else if !speaker.sendNote.isEmpty && !speaker.sendBusy {
+            if speaker.on { listenRow }
+            CardDivider()
+            ChoiceRow(symbol: "airplayaudio", title: "소리 나갈 곳", value: speaker.outName)
+                .overlay(RoutePicker(tint: .clear, active: .clear, onList: { $0 ? speaker.listOpened() : speaker.listClosed() })
+                    .accessibilityLabel("소리 나갈 곳").accessibilityValue(speaker.outName))
+            if !speaker.sendNote.isEmpty {
                 Text(speaker.sendNote).font(.subheadline).foregroundStyle(.secondary).cardRow(afterTitle: true)
             }
             CardDivider()
@@ -526,7 +545,7 @@ struct SoundCard: View {
             Spacer(minLength: 8)
             InfoButton(name: "기기 조정") { showAdjust = true }
         }
-        .cardRow()
+        .cardRow(afterTitle: true)
         .sheet(isPresented: $showAdjust) { adjustSheet }
     }
 
@@ -553,22 +572,5 @@ struct SoundCard: View {
             }
         }
         if #available(iOS 16.0, *) { sheet.presentationDetents([.medium, .large]) } else { sheet }
-    }
-
-    private var sendRow: some View {
-        let name = speaker.sendTarget.isEmpty ? "노트북" : speaker.sendTarget
-        let there = speaker.sendArrived
-        return HStack(spacing: UI.gap) {
-            RowIcon(symbol: there ? "checkmark.circle.fill" : "laptopcomputer", color: there ? .green : .accentColor)
-            Text(there ? "\(name)에서 나는 중" : "\(name) 고르기").font(.body)
-                .lineLimit(1).minimumScaleFactor(0.8).truncationMode(.middle)
-            Spacer(minLength: 8)
-            Image(systemName: "airplayaudio").font(.body)
-                .foregroundStyle(there ? Color.secondary : Color.accentColor)
-                .frame(height: UI.edge)
-                .accessibilityHidden(true)
-        }
-        .cardRow()
-        .overlay(RoutePicker(tint: .clear, active: .clear).accessibilityLabel("소리 나갈 곳").accessibilityIdentifier("소리 나갈 곳"))
     }
 }
