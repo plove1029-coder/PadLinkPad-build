@@ -264,23 +264,34 @@ struct MusicTabHeading: View {
 
     var body: some View {
         if on, #available(iOS 26.0, *) {
-            HStack(spacing: 8) {
-                Text(title).font(.largeTitle.weight(.bold)).lineLimit(1)
-                    .accessibilityAddTraits(.isHeader)
-                Spacer(minLength: 0)
-                if let close {
-                    Button(action: close) {
-                        Image(systemName: "xmark").font(.body.weight(.semibold)).foregroundStyle(.primary)
-                            .frame(width: 44, height: 44).contentShape(Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .glass(Circle(), interactive: true)
-                    .accessibilityLabel("닫기")
+            TitleRow(title: title, symbol: "xmark", name: "닫기", action: close)
+                .padding(.horizontal, lead)
+                .padding(.top, 6)
+                .padding(.bottom, 4)
+        }
+    }
+}
+
+struct TitleRow: View {
+    let title: String
+    let symbol: String
+    let name: String
+    let action: (() -> Void)?
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(title).font(.largeTitle.weight(.bold)).lineLimit(1)
+                .accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 0)
+            if let action {
+                Button(action: action) {
+                    Image(systemName: symbol).font(.body.weight(.semibold)).foregroundStyle(.primary)
+                        .frame(width: 44, height: 44).contentShape(Circle())
                 }
+                .buttonStyle(.plain)
+                .glass(Circle(), interactive: true)
+                .accessibilityLabel(name)
             }
-            .padding(.horizontal, lead)
-            .padding(.top, 6)
-            .padding(.bottom, 4)
         }
     }
 }

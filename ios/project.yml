@@ -8,6 +8,9 @@ targets:
     type: application
     platform: iOS
     sources: [PadLinkPad]
+    dependencies:
+      - sdk: AppIntents.framework
+        weak: true
     info:
       path: PadLinkPad/Info.plist
       properties:
@@ -28,6 +31,19 @@ targets:
         CFBundleURLTypes:
           - CFBundleURLName: com.plove.padlink
             CFBundleURLSchemes: [padlink]
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: 파일
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes:
+              - public.data
+              - public.content
+              - public.image
+              - public.jpeg
+              - public.png
+              - public.heic
+              - public.movie
+              - com.adobe.pdf
         NSBluetoothAlwaysUsageDescription: 노트북 PadLink와 연결해 클립보드를 주고받습니다.
         NSLocalNetworkUsageDescription: 같은 Wi-Fi의 노트북 PadLink와 사진·파일을 주고받습니다.
         NSLocationWhenInUseUsageDescription: 노트북 PadLink 가까이 왔을 때 알려 드리려고 노트북 신호(비컨)를 확인합니다.
@@ -43,8 +59,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.plove.padlink
         TARGETED_DEVICE_FAMILY: "1,2"
-        MARKETING_VERSION: "1.53"
-        CURRENT_PROJECT_VERSION: "133"
+        MARKETING_VERSION: "1.54"
+        CURRENT_PROJECT_VERSION: "134"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         SWIFT_VERSION: "5.0"
         CODE_SIGNING_ALLOWED: "NO"

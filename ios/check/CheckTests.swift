@@ -100,28 +100,28 @@ final class CheckTests: XCTestCase {
     }
 
     func test2Sound() {
-        let listen = app.switches["노트북 소리 듣기"], pick = app.staticTexts["소리 나갈 곳"]
+        let listen = app.switches["노트북 소리 듣기"], pick = app.staticTexts["AirPlay"]
         reveal(pick)
-        guard listen.exists, pick.exists else { check(false, "소리: 듣기 스위치와 소리 나갈 곳 줄이 있음"); return }
-        check(app.staticTexts[device == "pad" ? "iPad" : "iPhone"].exists, "소리: 나갈 곳에 이 기기 이름이 보임")
+        guard listen.exists, pick.exists else { check(false, "소리: 듣기 스위치와 AirPlay 줄이 있음"); return }
+        check(app.staticTexts[device == "pad" ? "iPad" : "iPhone"].exists, "소리: AirPlay 줄에 이 기기 이름이 보임")
         let at = CGPoint(x: pick.frame.minX + 2, y: pick.frame.midY)
         let over = app.buttons.allElementsBoundByIndex.filter { $0.frame.contains(at) }
-        info("소리: 나갈 곳 줄 왼쪽 끝을 덮는 단추" + (over.isEmpty ? " 없음" : over.map { " 「\($0.label)」 \(Int($0.frame.width))×\(Int($0.frame.height))" }.joined()))
+        info("소리: AirPlay 줄 왼쪽 끝을 덮는 단추" + (over.isEmpty ? " 없음" : over.map { " 「\($0.label)」 \(Int($0.frame.width))×\(Int($0.frame.height))" }.joined()))
         let before = sends()
         pick.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.5)).tap()
         sleep(2)
         shot("sound-pick")
         check(sends() > before, "소리: 목록을 열면 노트북에 준비를 부탁함")
-        app.navigationBars.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1)).tap()
         sleep(1)
         listen.tap()
-        check(text("나는 중").waitForExistence(timeout: 15), "소리: 스위치를 켜면 소리가 남")
+        check(text("에서 재생 중").waitForExistence(timeout: 15),"소리: 스위치를 켜면 소리가 남")
         sleep(2)
         _ = gone(text("맞추는 중"), 10)
         shot("sound-listen")
         oneLine("소리(듣기)")
         listen.tap()
-        check(gone(text("나는 중"), 8), "소리: 스위치를 끄면 나는 중 줄이 사라짐")
+        check(gone(text("에서 재생 중"), 8), "소리: 스위치를 끄면 재생 중 줄이 사라짐")
         if ((try? String(contentsOfFile: dir + "/laptop.log", encoding: .utf8)) ?? "").contains("목록 닫힘") {
             check(sends() > before + 1, "소리: 고르지 않고 닫으면 10초 뒤 준비를 거둠")
         } else {
@@ -133,16 +133,16 @@ final class CheckTests: XCTestCase {
         app.launch()
         connect()
         reveal(pick)
-        check(app.staticTexts["LAPTOP-ABC1234"].waitForExistence(timeout: 5), "소리: 나갈 곳에 노트북 이름이 보임")
+        check(app.staticTexts["LAPTOP-ABC1234"].waitForExistence(timeout: 5), "소리: AirPlay 줄에 노트북 이름이 보임")
         sleep(1)
         shot("sound-send")
         oneLine("소리(노트북으로)")
-        check(!text("나는 중").exists, "소리: 노트북으로 나가는 동안은 듣지 않음")
+        check(!text("에서 재생 중").exists,"소리: 노트북으로 나가는 동안은 듣지 않음")
         listen.tap()
         sleep(2)
         shot("sound-cutting")
         check(!listen.isEnabled, "소리: 끊는 동안 스위치가 잠김")
-        check(text("바꾼 뒤 켜 주세요").waitForExistence(timeout: 12), "소리: 못 끊으면 할 일을 알려 줌")
+        check(text("선택한 뒤 켜 주세요").waitForExistence(timeout: 12), "소리: 못 끊으면 할 일을 알려 줌")
         sleep(1)
         shot("sound-cut-failed")
     }
@@ -309,7 +309,7 @@ final class CheckTests: XCTestCase {
     }
 
     private func openSettings() -> Bool {
-        let gear = app.navigationBars.buttons["설정"]
+        let gear = app.buttons["설정"].firstMatch
         guard gear.waitForExistence(timeout: 5) else { check(false, "홈: 오른쪽 위에 설정이 있음"); return false }
         gear.tap()
         let ok = app.navigationBars["설정"].waitForExistence(timeout: 5)

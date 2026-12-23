@@ -248,7 +248,11 @@ struct TransferRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: UI.gap) {
             HStack(spacing: UI.gap) {
-                RowIcon(symbol: transfer.sending ? "arrow.up.circle" : "arrow.down.circle")
+                if transfer.done {
+                    RowIcon(symbol: "checkmark.circle.fill", color: .green)
+                } else {
+                    RowIcon(symbol: transfer.sending ? "arrow.up.circle" : "arrow.down.circle")
+                }
                 Text(transfer.text).font(.body).lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 0)
                 if !transfer.left.isEmpty {
@@ -268,9 +272,14 @@ struct HomeNotices: View {
     @ObservedObject var link: Link
     @ObservedObject var pip: PipKeeper
     @ObservedObject private var log = EventLog.shared
+    @ObservedObject private var box = SendBox.shared
 
     var body: some View {
         if let t = link.transfer { TransferRow(transfer: t) }
+        if let t = box.transfer { TransferRow(transfer: t) }
+        if box.waiting > 0 {
+            NoticeRow(symbol: "clock", text: "Wi-Fi로 노트북에 닿으면 파일 \(box.waiting)개를 보낼게요", actionTitle: "취소") { box.cancelWaiting() }
+        }
         if let f = log.failure, Date().timeIntervalSince(f.at) < 3600 {
             NoticeRow(symbol: "exclamationmark.circle.fill", text: f.text, actionTitle: "확인") { log.setFailure(nil) }
         }
@@ -404,6 +413,11 @@ struct HelpView: View {
     let phone: Bool
     private var device: String { phone ? "iPhone" : "iPad" }
 
+    private static var shortcutHelp: String {
+        guard #available(iOS 16, *) else { return "" }
+        return " 사진 여러 장이나 글·링크는 단축어로 보내요. 단축어 앱에서 「노트북으로 파일 보내기」나 「노트북으로 글 보내기」를 넣은 단축어를 만들고 「공유 시트에서 보기」를 켜면 공유에 떠요."
+    }
+
     private var items: [(String, String)] {
         var a: [(String, String)] = [
             ("노트북 음악은 어떻게 틀어요?",
@@ -411,11 +425,13 @@ struct HelpView: View {
             ("노트북 소리를 여기서 들으려면",
              "홈 「소리」에서 「노트북 소리 듣기」를 켜세요. 노트북·다른 기기와 같은 때 나요. 어긋나게 들리면 상태 줄 오른쪽 ⓘ(기기 조정)에서 맞추세요."),
             ("여기서 튼 소리를 노트북으로 보내려면",
-             "홈 「소리」에서 「소리 나갈 곳」을 눌러 목록에서 노트북 이름을 고르세요. 제어 센터에서 골라도 똑같아요. 이 기기는 조용해지고 노트북·다른 기기에서 나요. 그만두려면 같은 목록에서 \(device)\(phone ? "을" : "를") 고르세요. 「노트북 소리 듣기」와는 하나만 쓸 수 있어서, 하나를 켜면 다른 하나는 꺼져요."),
+             "홈 「소리」에서 「AirPlay」를 눌러 목록에서 노트북 이름을 고르세요. 제어 센터에서 골라도 똑같아요. 이 기기는 조용해지고 노트북·다른 기기에서 나요. 그만두려면 같은 목록에서 \(device)\(phone ? "을" : "를") 고르세요. 「노트북 소리 듣기」와는 하나만 쓸 수 있어서, 하나를 켜면 다른 하나는 꺼져요."),
             ("소리 크기는 어디서 바꿔요?",
              "홈 「소리 › 볼륨 믹서」에서 노트북·기기·앱마다 바꿔요. 기기 옆 ON·OFF를 누르면 그 기기에서 듣기가 켜지고 꺼져요(한 번이라도 들은 기기만 나와요). 노트북 트레이 왼쪽 클릭 › 「볼륨 믹서…」도 같은 화면이에요."),
             ("클립보드는 어떻게 오가요?",
              "글·사진을 복사하면 노트북으로, 노트북에서 복사하면 여기로 저절로 와요. 앱을 닫아도 오가게 하려면 홈 오른쪽 위 톱니를 눌러 「뒤에서 켜 두기」를 켜세요."),
+            ("다른 앱에서 노트북으로 보내려면",
+             "사진 한 장이나 파일은 공유 › PadLink를 누르세요. 노트북이 꺼져 있으면 담아 두었다가 닿을 때 보내요.\(Self.shortcutHelp)"),
             ("「붙여넣기 허용」 창이 계속 떠요",
              "설정 › PadLink › 다른 앱에서 붙여넣기 › 허용으로 바꾸면 더 묻지 않아요."),
             ("받은 파일은 어디 있어요?",
@@ -429,12 +445,12 @@ struct HelpView: View {
         ]
         if phone {
             a.insert(("노트북을 못 찾아요",
-                      "노트북 트레이 PadLink 오른쪽 클릭 › 「아이폰 연결 QR…」을 카메라로 다시 찍으세요. 같은 Wi-Fi가 아니어도 블루투스로 붙어 있으면 클립보드는 오가요."), at: 0)
+                      "노트북 트레이 PadLink 왼쪽 클릭 › 「아이폰 › 연결 QR…」을 카메라로 다시 찍으세요. 같은 Wi-Fi가 아니어도 블루투스로 붙어 있으면 클립보드는 오가요."), at: 0)
         } else {
             a.insert(("커서를 아이패드로 옮기려면",
                       "노트북 화면 끝으로 커서를 밀면 넘어와요. 어느 쪽 끝인지는 노트북 트레이 오른쪽 클릭 › 「기기 위치」에서 바꿔요. 키보드만 보내려면 노트북에서 Shift를 두 번 누르세요(돌아갈 때도 Shift 두 번)."), at: 0)
             a.insert(("키보드·마우스가 안 붙어요",
-                      "설정 › 블루투스에서 노트북을 눌러 연결해 보세요. 안 되면 노트북 트레이 오른쪽 클릭 › 「블루투스 다시 맺기 › 아이패드…」를 따라 하세요."), at: 0)
+                      "설정 › 블루투스에서 노트북을 눌러 연결해 보세요. 안 되면 노트북 트레이 왼쪽 클릭 › 「아이패드 › 블루투스 다시 맺기…」를 따라 하세요."), at: 0)
         }
         return a
     }

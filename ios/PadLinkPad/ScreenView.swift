@@ -709,12 +709,12 @@ struct ScreenView: View {
         .statusBarHidden()
         .hideSystemOverlays()
         .onAppear {
-            UIApplication.shared.isIdleTimerDisabled = true
+            KeepAwake.set("확장 화면", true)
             rx.start()
             hideBarSoon()
         }
         .onDisappear {
-            UIApplication.shared.isIdleTimerDisabled = false
+            KeepAwake.set("확장 화면", false)
             rx.stop()
         }
         .onChange(of: phase) { p in
@@ -722,6 +722,7 @@ struct ScreenView: View {
             if p == .active, !rx.running, !rx.closedByLaptop { rx.start() }
         }
         .onChange(of: rx.playing) { on in if on { showBarNow() } }
+        .onChange(of: rx.running) { on in KeepAwake.set("확장 화면", on) }
         .onChange(of: rx.laptopModeChanges) { _ in mirror = ScreenReceiver.mirror }
         .onChange(of: rx.closedByLaptop) { off in if off { dismiss() } }
         .onChange(of: showInfo) { open in if !open { hideBarSoon() } }

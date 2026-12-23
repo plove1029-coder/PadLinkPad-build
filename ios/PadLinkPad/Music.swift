@@ -205,19 +205,30 @@ final class LaptopMusic: ObservableObject {
     }
     var lyricsOpen = false
 
-    private func setModes(_ m: Modes?) {
-        guard let m = m, m.ok else {
-            if let n = m?.note { show(n) }
-            return
+    private var knownShuffle = false
+    private var knownRepeat = "off"
+    private var modesSeq = 0
+
+    private func setModes(_ m: Modes?, latest: Bool, pressed: Bool) {
+        if let m = m, m.ok {
+            knownShuffle = m.shuffle ?? false
+            knownRepeat = m.`repeat` ?? "off"
+        } else if let n = m?.note {
+            show(n)
+        } else if pressed {
+            show("노트북에 닿지 않아요")
         }
-        shuffle = m.shuffle ?? false
-        repeatMode = m.`repeat` ?? "off"
+        guard latest, pressed || m?.ok == true else { return }
+        shuffle = knownShuffle
+        repeatMode = knownRepeat
     }
 
     func loadModes(_ cmd: String = "MODES") {
+        modesSeq += 1
+        let seq = modesSeq
         Task {
             let m = try? await call(cmd, Modes.self)
-            await MainActor.run { self.setModes(m) }
+            await MainActor.run { self.setModes(m, latest: self.modesSeq == seq, pressed: cmd != "MODES") }
         }
     }
 
@@ -266,6 +277,7 @@ final class LaptopMusic: ObservableObject {
         let later: Bool?
     }
     private var againTries = 0
+    private var againSong = ""
     struct AutoReply: Decodable {
         let ok: Bool
         let auto: Bool?
@@ -306,6 +318,7 @@ final class LaptopMusic: ObservableObject {
                     self.queueAuto = r.auto
                     self.autoLater = r.later == true
                     self.queue = r.items ?? []
+                    if self.againSong != self.songKey { self.againSong = self.songKey; self.againTries = 0 }
                     if r.again == true && self.againTries < 3 {
                         self.againTries += 1
                         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self.loadQueue(keepNote: true) }
@@ -391,7 +404,8 @@ final class LaptopMusic: ObservableObject {
     var favorite: Bool { favs[now?.title ?? ""] ?? false }
 
     func act(_ what: String) async -> ActReply? {
-        let r = try? await call("ACT \(what)", ActReply.self)
+        let cmd: String = await MainActor.run { what == "fav" ? "fav \(self.favorite ? "off" : "on")" : what }
+        let r = try? await call("ACT \(cmd)", ActReply.self)
         if what == "fav", let f = r?.fav, let t = now?.title { await MainActor.run { self.favs[t] = f } }
         if what == "station" { refresh(); await MainActor.run { self.loadQueue(keepNote: true) } }
         return r
@@ -501,23 +515,26 @@ final class LaptopMusic: ObservableObject {
                 self.lyricsOpen && self.now?.state == "playing" && !self.seeking
                     ? String(format: "%.2f %d", self.position(at: Date()), self.lastRtt) : nil
             }
-            let t0 = Date()
-            let n = try? await call(pred.map { "NOW \($0)" } ?? "NOW", Now.self)
+            let got = try? await LanClient.shared.fetchTimed("MUSIC " + (pred.map { "NOW \($0)" } ?? "NOW"))
+            let n: Now? = got.flatMap { try? JSONDecoder().decode(Now.self, from: $0.data) }
             let t1 = Date()
-            let rtt = t1.timeIntervalSince(t0)
+            let rtt = got?.trip ?? 0
             let back = max(0, (rtt - (n?.srv ?? 0)) / 2)
-            await MainActor.run {
+            let missed = await MainActor.run { () -> Bool in
                 self.nowBusy = false
                 if n == nil {
                     self.nowFails += 1
                     self.nextNow = Date().addingTimeInterval(min(4 * pow(2, Double(self.nowFails)), 60))
+                    if self.nowFails < 3, self.now != nil { return true }
                 } else {
                     self.nowFails = 0
                     self.nextNow = .distantPast
                 }
                 self.lastRtt = Int(rtt * 1000)
                 self.setNow(n, at: t1.addingTimeInterval(-back))
+                return false
             }
+            if missed { return }
             let key = "\(n?.title ?? "")|\(n?.artist ?? "")"
             let playing = n?.state == "playing" || n?.state == "paused"
             let need = await MainActor.run { () -> Bool in
@@ -533,8 +550,9 @@ final class LaptopMusic: ObservableObject {
                 let a = try? await call("ART", Art.self)
                 let img = a?.key == key ? a?.img.flatMap { Data(base64Encoded: $0) }.flatMap { UIImage(data: $0) } : nil
                 await MainActor.run {
+                    guard self.artKey == key else { return }
                     self.art = img
-                    if img == nil, self.artKey == key {
+                    if img == nil {
                         self.artKey = ""
                         if self.artTries <= 2 { DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.refresh() } }
                         if a == nil, self.artTryKey == key, self.artTries > 2 { self.artTries -= 1 }
@@ -1606,12 +1624,12 @@ struct MusicPlayer: View {
             } else if speaker.on {
                 RoutePicker(tint: UIColor.white.withAlphaComponent(0.6), active: UIColor.white.withAlphaComponent(0.6)).frame(width: 44, height: 44)
                     .scaleEffect(tallPhone ? 1.11 : 1)
-                    .accessibilityLabel("소리 나갈 곳")
+                    .accessibilityLabel("AirPlay")
             } else {
                 Image(systemName: "airplayaudio").font(.system(size: tallPhone ? 21 : 19, weight: .medium))
                     .frame(width: 44, height: 44)
                     .foregroundStyle(Color.white.opacity(0.3))
-                    .accessibilityLabel("소리 나갈 곳")
+                    .accessibilityLabel("AirPlay")
                     .accessibilityValue("노트북 소리 듣기를 켜면 고를 수 있어요")
             }
         }
@@ -1645,7 +1663,7 @@ struct MusicPlayer: View {
         .frame(width: 97, height: 32)
         .background(Capsule().fill(Color.white.opacity(0.1)))
         .accessibilityHidden(true)
-        .overlay(RoutePicker(tint: .clear, active: .clear).accessibilityLabel("소리 나갈 곳").accessibilityValue(out.portName))
+        .overlay(RoutePicker(tint: .clear, active: .clear).accessibilityLabel("AirPlay").accessibilityValue(out.portName))
         .frame(height: 44)
     }
 

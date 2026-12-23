@@ -14,7 +14,7 @@ final class Link: NSObject, ObservableObject {
     static weak var shared: Link?
     private static let first: UInt8 = 1, last: UInt8 = 2
 
-    enum Phase { case starting, searching, connecting, connected, noService, btOff, btDenied, needsPairing }
+    enum Phase { case starting, searching, connecting, connected, noService, btOff, btDenied, needsPairing, otherLaptop }
 
     @Published var status = "시작 중"
     @Published var connected = false {
@@ -27,6 +27,8 @@ final class Link: NSObject, ObservableObject {
     @Published var phase = Phase.starting
     @Published var deviceName = ""
     @Published var wifi = LanReach.unknown
+    @Published var wifiStop: LanReach?
+    @Published var infoOld = false
     @Published var hidOk = true
     @Published var laptopKnown = LanClient.shared.ready
     private var probing = false
@@ -48,6 +50,7 @@ final class Link: NSObject, ObservableObject {
     let lanMode: Bool
     private var lanUp = false
     private var bleUp = false
+    private var bleOn = false
     private let me: String
 
     init(lan: Bool = false) {
@@ -66,7 +69,10 @@ final class Link: NSObject, ObservableObject {
         }
         LanClient.shared.onReach = { [weak self] r in
             DispatchQueue.main.async {
-                guard let self, self.connected else { return }
+                guard let self else { return }
+                let stop = r.isStop ? r : nil
+                if self.wifiStop != stop { self.wifiStop = stop }
+                guard self.connected else { return }
                 if self.wifi != r { event("Wi-Fi 상태: \(r)") }
                 self.wifi = r
                 self.diagnoseWifi(r)
@@ -164,7 +170,10 @@ final class Link: NSObject, ObservableObject {
     }
 
     func reconnect() {
+        refusedBle = []
         if lanMode {
+            wifiStop = nil
+            infoOld = false
             restartLan()
             if !bleUp, central != nil, central.state == .poweredOn { pairingPaused = false; failsBeforeReady = 0; find() }
             return
@@ -209,14 +218,14 @@ final class Link: NSObject, ObservableObject {
         retryScheduled = true
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {
             self.retryScheduled = false
-            guard !self.bleUp, self.central != nil, self.central.state == .poweredOn else { return }
+            guard !self.bleOn, self.central != nil, self.central.state == .poweredOn else { return }
             self.find()
         }
     }
 
     private func find() {
-        let known = central.retrieveConnectedPeripherals(withServices: [Self.serviceUUID])
-        if let p = known.first {
+        let near = central.retrieveConnectedPeripherals(withServices: [Self.serviceUUID]).filter { !refusedBle.contains($0.identifier) }
+        if let p = near.first(where: { LanClient.shared.trusts(ble: $0.identifier) }) ?? near.first {
             log("시스템에 연결된 노트북 발견: \(p.name ?? "이름 없음")")
             use(p)
         } else {
@@ -234,6 +243,95 @@ final class Link: NSObject, ObservableObject {
     }
 
 
+    @Published private(set) var otherLaptop: OtherLaptop?
+    private var refusedBle = Set<UUID>()
+
+    private func onLan(_ text: String, ble id: UUID) {
+        guard let info = LaptopInfo(text) else { log("노트북 Wi-Fi 정보가 이상함"); return }
+        if LanClient.shared.accepts(info, ble: id) { takeLan(info, ble: id); return }
+        let o = OtherLaptop(info: info, ble: id)
+        if otherLaptop?.ble != id { event("블루투스로 붙은 기기가 아는 노트북과 다름(이름 \(o.name), 확인 번호 \(info.code)) — 바꿀지 물음") }
+        if bleUp { setBle(false); bleDropped() }
+        bleStatus("노트북이 맞는지 확인해야 해요", .otherLaptop)
+        if otherLaptop != o { otherLaptop = o }
+    }
+
+    func scanned(_ info: LaptopInfo) {
+        if LanClient.shared.accepts(info, ble: nil) { takeScanned(info); return }
+        event("다른 노트북의 QR — 바꿀지 물음")
+        otherLaptop = OtherLaptop(info: info, ble: nil)
+    }
+
+    func answerLaptop(_ o: OtherLaptop, change: Bool) {
+        otherLaptop = nil
+        event(change ? "노트북을 바꿈: \(o.name)" : "노트북을 안 바꿈")
+        guard let id = o.ble else {
+            if change { takeScanned(o.info) }
+            return
+        }
+        if change { takeLan(o.info, ble: id); return }
+        refusedBle.insert(id)
+        if let p = peripheral, p.identifier == id, p.state != .disconnected { central.cancelPeripheralConnection(p) }
+    }
+
+    func askLaptopAgain() {
+        let o = otherLaptop
+        otherLaptop = nil
+        DispatchQueue.main.async { if self.otherLaptop == nil { self.otherLaptop = o } }
+    }
+
+    private func takeScanned(_ info: LaptopInfo) {
+        LanClient.shared.take(info, ble: nil)
+        event("노트북 Wi-Fi 정보 받음(QR)")
+        wifiStop = nil
+        infoOld = false
+        laptopKnown = LanClient.shared.ready
+        restartLan()
+        let speaker = Speaker.shared
+        if speaker.on { speaker.set(false); speaker.set(true) }
+    }
+
+    private func takeLan(_ info: LaptopInfo, ble id: UUID) {
+        let had = LanClient.shared.ready
+        let oldPin = LanClient.shared.pin
+        LanClient.shared.take(info, ble: id)
+        let newPin = LanClient.shared.pin != oldPin
+        if newPin { wifiStop = nil }
+        infoOld = false
+        if otherLaptop?.ble == id { otherLaptop = nil }
+        if let p = peripheral, p.identifier == id { openBle(p) }
+        laptopKnown = LanClient.shared.ready
+        let name = LanClient.shared.laptopName
+        if connected, !name.isEmpty { deviceName = name }
+        let same = info.json == lastLanInfo && Date().timeIntervalSince(lastLanInfoAt) < 5
+        if lanMode, !lanUp || newPin, LanClient.shared.ready, !same {
+            lastLanInfo = info.json
+            lastLanInfoAt = Date()
+            event(had ? "노트북 Wi-Fi 정보 새로 받음(블루투스) — 다시 연결" : "노트북 Wi-Fi 정보 받음(블루투스, QR 없이)")
+            restartLan()
+        }
+        checkWifi()
+    }
+
+    private func openBle(_ p: CBPeripheral) {
+        guard bleOn, !bleUp else { return }
+        blePhase = .connected
+        if lanMode {
+            setBle(true, name: Self.label(p))
+            log("블루투스 앱 통로 붙음: \(Self.label(p))")
+            return
+        }
+        setBle(true)
+        let known = LanClient.shared.laptopName
+        deviceName = known.isEmpty ? Self.label(p) : known
+        setStatus("연결됨: \(Self.label(p))", .connected)
+        watchLock()
+        sendLock(!UIApplication.shared.isProtectedDataAvailable)
+        if let exp = AppExpiry.date { send(type: Self.typeDiag, text: "expire \(Int(exp.timeIntervalSince1970))") }
+        sendScreen(force: true)
+    }
+
+
     func send(type: UInt8, text: String) {
         if lanMode, let s = lanSend {
             let body = Data(text.utf8)
@@ -246,8 +344,14 @@ final class Link: NSObject, ObservableObject {
         sendBle(type: type, text: text)
     }
 
+    func sendOverBluetooth(type: UInt8, text: String) -> Bool {
+        guard bleReady else { return false }
+        sendBle(type: type, text: text)
+        return true
+    }
+
     private func sendBle(type: UInt8, text: String) {
-        guard let p = peripheral, let c = pipe else {
+        guard let p = peripheral, let c = pipe, bleUp || type == Self.typeHello else {
             if type != Self.typeEvent { log("연결 안 됨 — 못 보냄") }
             return
         }
@@ -493,6 +597,7 @@ final class Link: NSObject, ObservableObject {
     }
 
     private func retryUnsentImage() {
+        SendBox.shared.flush()
         guard let u = unsentImage else { return }
         unsentImage = nil
         guard Date().timeIntervalSince(u.at) < 60 else { return }
@@ -647,6 +752,12 @@ final class Link: NSObject, ObservableObject {
         if case LanError.blocked = error {
             return "노트북에 닿지 못했어요 — LocalDevVPN을 끄거나 설정 › PadLink › 로컬 네트워크를 켜 주세요"
         }
+        if case LanError.wrongLaptop = error {
+            return "\(what) — 노트북이 맞는지 확인하지 못해 붙지 않았어요"
+        }
+        if case LanError.tls = error {
+            return "\(what) — 암호화 연결이 안 돼요. 노트북에서 PadLink를 다시 켜 주세요"
+        }
         return "\(what) — 노트북과 같은 Wi-Fi인지 확인해 주세요"
     }
 
@@ -686,7 +797,7 @@ final class Link: NSObject, ObservableObject {
     private static let bleMaxFile = 200 * 1024 * 1024
     private static let shrinkOver = 150 * 1024
 
-    struct Transfer: Equatable { let text: String; let left: String; let value: Double; let sending: Bool }
+    struct Transfer: Equatable { let text: String; let left: String; let value: Double; let sending: Bool; var done = false }
     @Published private(set) var transfer: Transfer?
     private var progressAt = Date.distantPast
 
@@ -725,7 +836,7 @@ final class Link: NSObject, ObservableObject {
                              value: min(1, Double(done) / Double(size)), sending: sending))
     }
 
-    private static func leftText(_ v: Double, _ sec: Double) -> String {
+    static func leftText(_ v: Double, _ sec: Double) -> String {
         guard v > 0.03, v < 1, sec > 3 else { return "" }
         let left = max(1, Int((sec / v - sec).rounded()))
         return left < 90 ? "\(left)초 남음" : "\(Int((Double(left) / 60).rounded()))분 남음"
@@ -997,16 +1108,17 @@ final class Link: NSObject, ObservableObject {
     }
 
 
-    private func handle(frame: Data) {
+    private func handle(frame: Data, from id: UUID) {
         guard frame.count >= 2 else { return }
         let type = frame[frame.startIndex], flags = frame[frame.startIndex + 1]
+        guard bleUp || type == Self.typeLan else { return }
         if type == Self.typePiece { onPiece(Data(frame)); return }
         if flags & Self.first != 0 { rx = Data(); rxType = type }
         rx.append(frame.subdata(in: (frame.startIndex + 2)..<frame.endIndex))
         guard flags & Self.last != 0 else { return }
         let text = String(decoding: rx, as: UTF8.self)
         rx = Data()
-        deliver(type: rxType, text: text)
+        if rxType == Self.typeLan { onLan(text, ble: id) } else if bleUp { deliver(type: rxType, text: text) }
     }
 
     private func deliver(type: UInt8, text: String) {
@@ -1033,21 +1145,7 @@ final class Link: NSObject, ObservableObject {
             if text.hasPrefix("hid ") { let ok = text == "hid 1"; DispatchQueue.main.async { self.hidOk = ok } }
             if text.hasPrefix("classic ") { let ok = text == "classic 1"; DispatchQueue.main.async { self.classicOk = ok } }
         case Self.typeLan:
-            let had = LanClient.shared.ready
-            LanClient.shared.update(json: text)
-            DispatchQueue.main.async {
-                self.laptopKnown = LanClient.shared.ready
-                let name = LanClient.shared.laptopName
-                if self.connected, !name.isEmpty { self.deviceName = name }
-                let same = text == self.lastLanInfo && Date().timeIntervalSince(self.lastLanInfoAt) < 5
-                if self.lanMode, !self.lanUp, LanClient.shared.ready, !same {
-                    self.lastLanInfo = text
-                    self.lastLanInfoAt = Date()
-                    event(had ? "노트북 Wi-Fi 정보 새로 받음(블루투스) — 다시 연결" : "노트북 Wi-Fi 정보 받음(블루투스, QR 없이)")
-                    self.restartLan()
-                }
-                self.checkWifi()
-            }
+            break
         case Self.typeImage:
             if let id = Self.json(text)["id"] as? Int {
                 event("사진 알림 받음(\(id))")
@@ -1086,8 +1184,10 @@ final class Link: NSObject, ObservableObject {
         lanTask = Task { [weak self] in
             await Permissions.shared.waitUntilDone()
             var wait: UInt64 = 1
+            var cuts = 0
             while !Task.isCancelled {
                 guard let self else { return }
+                var old: Bool?
                 do {
                     try await LanClient.shared.stream("LINK 1 iPhone", noDelay: true, onOpen: { send in
                         DispatchQueue.main.async { if gen == self.lanGen { self.lanOpened(send) } }
@@ -1099,8 +1199,23 @@ final class Link: NSObject, ObservableObject {
                     return
                 } catch {
                     log("노트북 연결 안 됨: \(error.localizedDescription)")
+                    switch error {
+                    case LanError.refused:
+                        if LanClient.shared.pin.isEmpty { old = true }
+                    case LanError.noAnswer:
+                        cuts += 1
+                        if cuts > 1 { old = true }
+                    default:
+                        cuts = 0
+                        old = false
+                    }
                 }
-                await MainActor.run { if gen == self.lanGen { self.lanClosed() } }
+                let found = old
+                await MainActor.run {
+                    guard gen == self.lanGen else { return }
+                    self.lanClosed()
+                    if let found, self.infoOld != found { self.infoOld = found }
+                }
                 if Task.isCancelled { return }
                 try? await Task.sleep(nanoseconds: wait * 1_000_000_000)
                 let bleOn = await MainActor.run { self.bleUp }
@@ -1124,6 +1239,7 @@ final class Link: NSObject, ObservableObject {
         lanBuf = Data()
         lastLanRx = Date()
         lanUp = true
+        infoOld = false
         connected = true
         wifi = .ok
         let name = LanClient.shared.laptopName
@@ -1182,6 +1298,7 @@ extension Link: CBCentralManagerDelegate {
     }
 
     func centralManager(_ c: CBCentralManager, didDiscover p: CBPeripheral, advertisementData: [String: Any], rssi: NSNumber) {
+        guard !refusedBle.contains(p.identifier) else { return }
         log("검색으로 노트북 발견: \(p.name ?? "이름 없음")")
         use(p)
     }
@@ -1198,7 +1315,9 @@ extension Link: CBCentralManagerDelegate {
     }
 
     func centralManager(_ c: CBCentralManager, didDisconnectPeripheral p: CBPeripheral, error: Error?) {
-        let wasReady = bleUp
+        let wasReady = bleOn
+        bleOn = false
+        if otherLaptop?.ble == p.identifier { otherLaptop = nil }
         if !lanMode { wifi = .unknown }
         wifiDiagSent = false
         hidOk = true
@@ -1216,7 +1335,7 @@ extension Link: CBPeripheralDelegate {
         guard let s = p.services?.first(where: { $0.uuid == Self.serviceUUID }) else {
             bleStatus("노트북 PadLink 앱 서비스를 기다리는 중(노트북 PadLink가 켜져 있는지 확인)", .noService)
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
-                guard let self, !self.bleUp, self.peripheral === p, p.state == .connected else { return }
+                guard let self, !self.bleOn, self.peripheral === p, p.state == .connected else { return }
                 p.discoverServices([Self.serviceUUID])
             }
             return
@@ -1244,23 +1363,17 @@ extension Link: CBPeripheralDelegate {
         }
         failsBeforeReady = 0
         pairingPaused = false
-        blePhase = .connected
+        bleOn = true
         let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
-        if lanMode {
-            setBle(true, name: Self.label(p))
-            log("블루투스 앱 통로 붙음: \(Self.label(p))")
-            sendBle(type: Self.typeHello, text: "{\"app\":\"PadLinkPhone\",\"ver\":\"\(ver)\"}")
-            return
+        let app = lanMode ? "PadLinkPhone" : "PadLinkPad"
+        sendBle(type: Self.typeHello, text: "{\"app\":\"\(app)\",\"ver\":\"\(ver)\"}")
+        if LanClient.shared.trusts(ble: p.identifier) { openBle(p); return }
+        bleStatus("처음 보는 블루투스 기기라 노트북이 맞는지 확인하는 중", .connecting)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
+            guard let self, self.bleOn, !self.bleUp, self.otherLaptop == nil, self.peripheral === p else { return }
+            event("처음 보는 블루투스 기기에서 노트북 정보가 안 옴")
+            self.bleStatus("노트북에서 정보가 안 옴", .noService)
         }
-        setBle(true)
-        let known = LanClient.shared.laptopName
-        DispatchQueue.main.async { self.deviceName = known.isEmpty ? Self.label(p) : known }
-        setStatus("연결됨: \(Self.label(p))", .connected)
-        send(type: Self.typeHello, text: "{\"app\":\"PadLinkPad\",\"ver\":\"\(ver)\"}")
-        watchLock()
-        sendLock(!UIApplication.shared.isProtectedDataAvailable)
-        if let exp = AppExpiry.date { send(type: Self.typeDiag, text: "expire \(Int(exp.timeIntervalSince1970))") }
-        sendScreen(force: true)
     }
 
     private static var lastScreen = ""
@@ -1305,7 +1418,7 @@ extension Link: CBPeripheralDelegate {
 
     func peripheral(_ p: CBPeripheral, didUpdateValueFor c: CBCharacteristic, error: Error?) {
         guard let v = c.value else { return }
-        handle(frame: v)
+        handle(frame: v, from: p.identifier)
     }
 
     func peripheral(_ p: CBPeripheral, didWriteValueFor c: CBCharacteristic, error: Error?) {
@@ -1320,11 +1433,13 @@ extension Link: CBPeripheralDelegate {
         log("노트북 서비스가 바뀜(\(invalidated.count)개)")
         if invalidated.contains(where: { $0.uuid == Self.serviceUUID }) {
             pipe = nil
+            bleOn = false
+            if otherLaptop?.ble == p.identifier { otherLaptop = nil }
             setBle(false)
             bleDropped()
             bleStatus("노트북 PadLink 앱 서비스가 사라짐 — 다시 찾는 중", .noService)
         }
-        if !bleUp { p.discoverServices([Self.serviceUUID]) }
+        if !bleOn { p.discoverServices([Self.serviceUUID]) }
     }
 }
 

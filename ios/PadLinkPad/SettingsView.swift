@@ -50,18 +50,28 @@ private struct SettingsPage<Content: View>: View {
 }
 
 struct SettingsButton: ViewModifier {
+    @Binding var open: Bool
     let phone: Bool
     let pip: PipKeeper?
     let onboarding: () -> Void
-    @State private var open = false
 
     func body(content: Content) -> some View {
-        content
-            .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button { open = true } label: { Image(systemName: "gearshape") }.accessibilityLabel("설정")
-                }
-            }
-            .pushes($open) { SettingsView(phone: phone, pip: pip, onboarding: onboarding) }
+        titled(content).pushes($open) { SettingsView(phone: phone, pip: pip, onboarding: onboarding) }
+    }
+
+    @ViewBuilder private func titled(_ content: Content) -> some View {
+        if phone, #available(iOS 26.0, *) {
+            content.navigationBarTitleDisplayMode(.inline).toolbar(.hidden, for: .navigationBar)
+        } else if phone, #available(iOS 17.0, *) {
+            content.toolbarTitleDisplayMode(.inlineLarge).toolbar { gear }
+        } else {
+            content.navigationBarTitleDisplayMode(.inline).toolbar { gear }
+        }
+    }
+
+    private var gear: some ToolbarContent {
+        ToolbarItem(placement: .navigationBarTrailing) {
+            Button { open = true } label: { Image(systemName: "gearshape") }.accessibilityLabel("설정")
+        }
     }
 }

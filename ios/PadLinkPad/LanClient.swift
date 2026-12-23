@@ -1,10 +1,15 @@
+import CryptoKit
 import Foundation
 import Network
+import Security
 
 enum LanError: Error, LocalizedError {
-    case notReady, unreachable, blocked, refused, closed, timeout, bad
+    case notReady, unreachable, blocked, refused, noAnswer, closed, timeout, bad, wrongLaptop, tls
     var errorDescription: String? {
         switch self {
+        case .noAnswer: return "연결은 됐는데 노트북이 답 없이 끊음(토큰이 바뀌었을 수 있음)"
+        case .tls: return "노트북에는 닿았는데 암호화 연결을 못 엶"
+        case .wrongLaptop: return "저장해 둔 노트북과 달라서 붙지 않음(인증서 지문이 다름)"
         case .blocked: return "노트북에 닿지 않음(Network is down) — LocalDevVPN을 끄거나 설정 › PadLink › 로컬 네트워크를 켜면 바로 받음"
         case .notReady: return "노트북 Wi-Fi 정보를 아직 못 받음"
         case .unreachable: return "노트북에 Wi-Fi로 닿지 않음(같은 Wi-Fi인지, 노트북 방화벽 허용했는지 확인)"
@@ -16,7 +21,7 @@ enum LanError: Error, LocalizedError {
     }
 }
 
-enum LanReach { case unknown, checking, ok, unreachable, blocked, routerBlocked, otherNetwork, noWifi }
+enum LanReach { case unknown, checking, ok, unreachable, blocked, routerBlocked, otherNetwork, noWifi, wrongLaptop, tlsFailed }
 
 extension LanReach {
     var diagCode: String? {
@@ -26,10 +31,53 @@ extension LanReach {
         case .noWifi: return "nowifi"
         case .blocked: return "vpn"
         case .unreachable: return "unknown"
+        case .wrongLaptop: return "cert"
+        case .tlsFailed: return "tls"
         case .unknown, .checking, .ok: return nil
         }
     }
     var isBad: Bool { diagCode != nil }
+    var isStop: Bool { self == .wrongLaptop || self == .tlsFailed }
+}
+
+struct LaptopInfo: Equatable {
+    let json: String
+    let port: UInt16
+    let token: String
+    let hosts: [String]
+    let pin: String
+    let name: String
+
+    init?(_ json: String) {
+        guard let o = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any],
+              let t = o["token"] as? String, !t.isEmpty else { return nil }
+        self.json = json
+        port = UInt16(truncatingIfNeeded: (o["port"] as? Int) ?? 0)
+        token = t
+        hosts = o["hosts"] as? [String] ?? []
+        pin = o["fp"] as? String ?? ""
+        name = o["name"] as? String ?? ""
+    }
+
+    func isSame(_ new: LaptopInfo, needToken: Bool) -> Bool {
+        if pin.isEmpty { return token == new.token }
+        return pin == new.pin && (!needToken || token == new.token)
+    }
+
+    var code: String {
+        let c = Array(pin.prefix(12))
+        return stride(from: 0, to: c.count, by: 4).map { String(c[$0..<min($0 + 4, c.count)]) }.joined(separator: " ")
+    }
+}
+
+struct OtherLaptop: Equatable {
+    let info: LaptopInfo
+    let ble: UUID?
+
+    var name: String {
+        let n = String(info.name.split(whereSeparator: \.isNewline).joined(separator: " ").prefix(30))
+        return n.isEmpty ? "다른 노트북" : n
+    }
 }
 
 final class LanClient {
@@ -57,41 +105,68 @@ final class LanClient {
     private var token = ""
     private var hosts: [String] = []
     private var goodHost: String?
+    private(set) var pin = ""
     private let queue = DispatchQueue(label: "padlink.lan")
 
     var ready: Bool { port != 0 && !token.isEmpty && !hosts.isEmpty }
 
     private static let savedKey = "lanInfo"
     private init() {
-        if let j = UserDefaults.standard.string(forKey: Self.savedKey) { apply(json: j, save: false) }
+        if let j = UserDefaults.standard.string(forKey: Self.savedKey), let i = LaptopInfo(j) { apply(i) }
     }
 
-    func update(json: String) { apply(json: json, save: true) }
-
-    private func apply(json: String, save: Bool) {
-        guard let d = json.data(using: .utf8),
-              let o = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] else { return }
-        port = UInt16(truncatingIfNeeded: (o["port"] as? Int) ?? 0)
-        token = o["token"] as? String ?? ""
-        hosts = o["hosts"] as? [String] ?? []
-        if let n = o["name"] as? String { laptopName = n }
+    private func apply(_ i: LaptopInfo) {
+        port = i.port
+        token = i.token
+        hosts = i.hosts
+        pin = i.pin
+        if !i.name.isEmpty { laptopName = i.name }
         goodHost = nil
         _ = clearFails()
-        if save { UserDefaults.standard.set(json, forKey: Self.savedKey) }
-        log("노트북 Wi-Fi 주소: \(hosts.joined(separator: ", ")) 포트 \(port)")
+        log("노트북 Wi-Fi 주소: \(hosts.joined(separator: ", ")) 포트 \(port)\(pin.isEmpty ? " 암호화 없음" : "")")
     }
 
     private(set) var laptopName = ""
 
-    func importLink(_ url: URL) -> Bool {
+
+    private static let bleIdKey = "laptopBle", bleInfoKey = "laptopBleInfo"
+
+    private var known: [LaptopInfo] {
+        [Self.savedKey, Self.bleInfoKey].compactMap { key in
+            guard let j = UserDefaults.standard.string(forKey: key) else { return nil }
+            return LaptopInfo(j)
+        }
+    }
+
+    func trusts(ble id: UUID) -> Bool {
+        known.isEmpty || UserDefaults.standard.string(forKey: Self.bleIdKey) == id.uuidString
+    }
+
+    func accepts(_ new: LaptopInfo, ble id: UUID?) -> Bool {
+        let all = known
+        if all.isEmpty { return true }
+        var needToken = false
+        if let id { needToken = !trusts(ble: id) }
+        return all.contains { $0.isSame(new, needToken: needToken) }
+    }
+
+    func take(_ i: LaptopInfo, ble id: UUID?) {
+        apply(i)
+        UserDefaults.standard.set(i.json, forKey: Self.savedKey)
+        guard let id else { return }
+        UserDefaults.standard.set(id.uuidString, forKey: Self.bleIdKey)
+        UserDefaults.standard.set(i.json, forKey: Self.bleInfoKey)
+    }
+
+    static func readLink(_ url: URL) -> LaptopInfo? {
         guard url.scheme == "padlink", url.host == "lan",
               let d = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "d" })?.value
-        else { return false }
+        else { return nil }
         var b = d.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
         while b.count % 4 != 0 { b += "=" }
-        guard let raw = Data(base64Encoded: b), let json = String(data: raw, encoding: .utf8) else { return false }
-        update(json: json)
-        return ready
+        guard let raw = Data(base64Encoded: b), let json = String(data: raw, encoding: .utf8),
+              let i = LaptopInfo(json), i.port != 0, !i.hosts.isEmpty else { return nil }
+        return i
     }
 
     @discardableResult
@@ -106,15 +181,28 @@ final class LanClient {
     }
 
     private func requestOn(_ c: Conn, _ command: String, body: Body, sink: ((Data) throws -> Void)?, sent: ((Int) -> Void)?) async throws -> Int64 {
+        try await LanWatch.run(command, close: { c.close() }) { w in
+            try await self.ask(c, command, body: body, sink: sink, sent: sent, watch: w)
+        }
+    }
+
+    private func ask(_ c: Conn, _ command: String, body: Body, sink: ((Data) throws -> Void)?, sent: ((Int) -> Void)?, watch: LanWatch) async throws -> Int64 {
         try await c.send(Data("PL1 \(token) \(command)\n".utf8))
         func pour(_ url: URL) async throws {
             let h = try FileHandle(forReadingFrom: url)
             defer { try? h.close() }
-            while let d = try h.read(upToCount: 256 * 1024), !d.isEmpty { try await c.send(d); sent?(d.count) }
+            while let d = try h.read(upToCount: 256 * 1024), !d.isEmpty { try await c.send(d); watch.touch(); sent?(d.count) }
         }
         switch body {
         case .none: break
-        case .data(let d): try await c.send(d)
+        case .data(let d):
+            var at = d.startIndex
+            while at < d.endIndex {
+                let end = d.index(at, offsetBy: 256 * 1024, limitedBy: d.endIndex) ?? d.endIndex
+                try await c.send(d[at..<end])
+                watch.touch()
+                at = end
+            }
         case .file(let url, _): try await pour(url)
         case .files(let urls): for url in urls { try await pour(url) }
         }
@@ -122,7 +210,7 @@ final class LanClient {
         let parts = line.split(separator: " ")
         guard parts.first == "OK" else { throw LanError.refused }
         guard parts.count > 1, let n = Int64(parts[1]) else { return 0 }
-        try await c.read(count: n) { try sink?($0) }
+        try await c.read(count: n) { watch.touch(); try sink?($0) }
         return n
     }
 
@@ -131,7 +219,8 @@ final class LanClient {
         let c = try await connect(noDelay: noDelay)
         defer { c.close() }
         try await c.send(Data("PL1 \(token) \(command)\n".utf8))
-        let line = try await c.readLine()
+        let line: String
+        do { line = try await c.readLine() } catch LanError.closed { throw LanError.noAnswer }
         guard line == "OK" else {
             event("Wi-Fi 거절(\(command.split(separator: " ").first ?? "")): \(line)")
             throw LanError.refused
@@ -158,9 +247,11 @@ final class LanClient {
         var conn: Conn?
         let seq = beginReach()
         var netDown = false
+        var stranger = false
+        var tlsBroke = false
         let t0 = Date()
         for h in order {
-            let c = Conn(host: h, port: port, queue: queue, noDelay: noDelay)
+            let c = Conn(host: h, port: port, pin: pin, queue: queue, noDelay: noDelay)
             do {
                 try await c.open(timeout: 3)
                 conn = c
@@ -169,10 +260,26 @@ final class LanClient {
             } catch {
                 c.close()
                 if case NWError.posix(.ENETDOWN) = error { netDown = true }
-                if firstFail(h) { event("Wi-Fi \(h):\(port) 연결 안 됨: \(error.localizedDescription)") }
+                var why = error.localizedDescription
+                if c.wrongPeer {
+                    stranger = true
+                    why = LanError.wrongLaptop.localizedDescription
+                } else if !pin.isEmpty, Self.brokeInTLS(error) {
+                    tlsBroke = true
+                    why = "암호화 연결 실패(\(error))"
+                }
+                if firstFail(h) { event("Wi-Fi \(h):\(port) 연결 안 됨: \(why)") }
             }
         }
         guard let c = conn else {
+            if stranger {
+                report(.wrongLaptop, seq)
+                throw LanError.wrongLaptop
+            }
+            if tlsBroke {
+                report(.tlsFailed, seq)
+                throw LanError.tls
+            }
             let why: LanReach
             switch Self.matchNetwork(order) {
             case .noWifi: why = .noWifi
@@ -190,6 +297,12 @@ final class LanClient {
         report(.ok, seq)
         lastConnectMs = Int(Date().timeIntervalSince(t0) * 1000)
         return c
+    }
+
+    private static func brokeInTLS(_ e: Error) -> Bool {
+        if case NWError.tls(_) = e { return true }
+        if case NWError.posix(.ECONNRESET) = e { return true }
+        return false
     }
 
     private(set) var lastConnectMs = 0
@@ -267,6 +380,15 @@ final class LanClient {
         try await request(command) { out.append($0) }
         return out
     }
+
+    func fetchTimed(_ command: String) async throws -> (data: Data, trip: TimeInterval) {
+        let c = try await connect()
+        defer { c.close() }
+        let t0 = Date()
+        var out = Data()
+        _ = try await requestOn(c, command, body: .none, sink: { out.append($0) }, sent: nil)
+        return (out, Date().timeIntervalSince(t0))
+    }
 }
 
 private final class Conn {
@@ -274,11 +396,37 @@ private final class Conn {
     private let queue: DispatchQueue
     private var buffer = Data()
 
-    init(host: String, port: UInt16, queue: DispatchQueue, noDelay: Bool = false) {
+    private final class Peer { var wrong = false }
+    private let peer: Peer
+    var wrongPeer: Bool { peer.wrong }
+
+    init(host: String, port: UInt16, pin: String, queue: DispatchQueue, noDelay: Bool = false) {
         self.queue = queue
-        let tcp = NWProtocolTCP.Options()
+        let tcp = LanWatch.tcpOptions()
         tcp.noDelay = noDelay
-        c = NWConnection(host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: port)!, using: NWParameters(tls: nil, tcp: tcp))
+        let peer = Peer()
+        self.peer = peer
+        let tls = pin.isEmpty ? nil : Conn.tls(pin: pin, peer: peer)
+        c = NWConnection(host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: port)!, using: NWParameters(tls: tls, tcp: tcp))
+    }
+
+    private static func tls(pin: String, peer: Peer) -> NWProtocolTLS.Options {
+        let o = NWProtocolTLS.Options()
+        let sec = o.securityProtocolOptions
+        sec_protocol_options_set_min_tls_protocol_version(sec, .TLSv12)
+        sec_protocol_options_set_tls_resumption_enabled(sec, false)
+        sec_protocol_options_set_verify_block(sec, { _, trust, done in
+            let t = sec_trust_copy_ref(trust).takeRetainedValue()
+            SecTrustSetNetworkFetchAllowed(t, false)
+            var ok = false
+            if let chain = SecTrustCopyCertificateChain(t) as? [SecCertificate], let leaf = chain.first {
+                let der = SecCertificateCopyData(leaf) as Data
+                ok = SHA256.hash(data: der).map { String(format: "%02X", $0) }.joined() == pin
+            }
+            if !ok { peer.wrong = true }
+            done(ok)
+        }, DispatchQueue(label: "padlink.tls"))
+        return o
     }
 
     func open(timeout: Double) async throws {
@@ -324,8 +472,8 @@ private final class Conn {
     func receiveSome() async throws -> Data {
         try await withCheckedThrowingContinuation { (k: CheckedContinuation<Data, Error>) in
             c.receive(minimumIncompleteLength: 1, maximumLength: 256 * 1024) { data, _, complete, e in
-                if let e { k.resume(throwing: e); return }
                 if let data, !data.isEmpty { k.resume(returning: data); return }
+                if let e { k.resume(throwing: e); return }
                 if complete { k.resume(throwing: LanError.closed); return }
                 k.resume(returning: Data())
             }

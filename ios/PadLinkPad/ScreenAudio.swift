@@ -53,13 +53,44 @@ final class ScreenAudio {
         didSet { UserDefaults.standard.set(trimMs, forKey: "screenSyncTrim") }
     }
 
-    init() { engine.attach(node); engine.attach(speed) }
+    private var playRate = 0.0
+    private var cutObs: NSObjectProtocol?
+    var onCutEnded: (() -> Void)?
+
+    init() {
+        engine.attach(node)
+        engine.attach(speed)
+        cutObs = NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] n in
+            self?.interrupted(n)
+        }
+    }
+
+    deinit { if let o = cutObs { NotificationCenter.default.removeObserver(o) } }
+
+    private func interrupted(_ n: Notification) {
+        guard let raw = n.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+              let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+        q.async {
+            guard self.playRate > 0 else { return }
+            event(type == .began ? "소리 끊김 시작(전화·Siri·다른 앱)" : "소리 끊김 끝")
+            if type == .ended { self.revive(3) }
+        }
+        if type == .ended { onCutEnded?() }
+    }
+
+    private func revive(_ tries: Int) {
+        guard playRate > 0, format == nil || !engine.isRunning else { return }
+        opusConv = nil
+        lastSetup = CACurrentMediaTime()
+        setup(playRate)
+        if format == nil, tries > 1 { q.asyncAfter(deadline: .now() + 1) { [weak self] in self?.revive(tries - 1) } }
+    }
 
     private let q = DispatchQueue(label: "padlink.screen-audio")
 
     func push(_ b: ArraySlice<UInt8>) { q.async { self.pushPCM(b) } }
     func pushOpus(_ b: ArraySlice<UInt8>) { q.async { self.pushOpusNow(b) } }
-    func stop() { q.sync { self.stopNow() } }
+    func stop() { q.sync { self.playRate = 0; self.stopNow() } }
     func setMuted(_ m: Bool) { q.async { self.engine.mainMixerNode.outputVolume = m ? 0 : 1 } }
     func setMix(_ mix: Bool) {
         q.async {
@@ -318,6 +349,7 @@ final class ScreenAudio {
     }
 
     private func setup(_ rate: Double) {
+        playRate = rate
         stopNow()
         guard let f = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 2) else { return }
         do {

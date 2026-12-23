@@ -50,6 +50,7 @@ final class Speaker: ObservableObject {
     private var ticks = 0
     private let feedLock = NSLock()
     private var buf: [UInt8] = []
+    private var lastRx = 0.0
     private var target = 0
 
     static var deviceName: String { UIDevice.current.userInterfaceIdiom == .phone ? "아이폰" : "아이패드" }
@@ -91,6 +92,7 @@ final class Speaker: ObservableObject {
             guard let self, let off = self.stats.offset() else { return nil }
             return laptopUs - off
         }
+        audio.onCutEnded = { [weak self] in self?.recheck() }
         DispatchQueue.main.async {
             self.checkOutput()
             if self.on { self.start() }
@@ -123,7 +125,7 @@ final class Speaker: ObservableObject {
         let there = !own && (type == .airPlay && (port == LanClient.shared.laptopName || port == sendTarget)
                              || type == .bluetoothA2DP && port == sendTarget)
         guard name != outName || there != sending else { return }
-        event("소리 나갈 곳: 「\(name)」\(there ? " = 노트북" : "")")
+        event("AirPlay: 「\(name)」\(there ? " = 노트북" : "")")
         let turned = there != sending
         withAnimation(UI.move) {
             outName = name
@@ -158,7 +160,7 @@ final class Speaker: ObservableObject {
     }
 
     func listClosed() {
-        event("소리 나갈 곳: 목록 닫힘")
+        event("AirPlay: 목록 닫힘")
         listOpen = false
         if !sending { leaveSoon() }
         sayRefusal()
@@ -197,7 +199,7 @@ final class Speaker: ObservableObject {
             guard let self else { return }
             withAnimation(UI.move) {
                 self.cutting = false
-                if self.sending { self.sendNote = "소리 나갈 곳을 \(Self.kind == "iPad" ? "iPad로" : "iPhone으로") 바꾼 뒤 켜 주세요" } else { self.set(true) }
+                if self.sending { self.sendNote = "AirPlay에서 \(Self.kind == "iPad" ? "iPad를" : "iPhone을") 선택한 뒤 켜 주세요" } else { self.set(true) }
             }
         }
     }
@@ -267,6 +269,27 @@ final class Speaker: ObservableObject {
                 if Task.isCancelled { return }
                 try? await Task.sleep(nanoseconds: wait * 1_000_000_000)
                 wait = min(wait * 2, 8)
+            }
+        }
+    }
+
+    private func recheck() {
+        guard linked else { return }
+        let since = CACurrentMediaTime()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+            guard let self, self.on, self.linked, let old = self.task else { return }
+            self.feedLock.lock()
+            let last = self.lastRx
+            self.feedLock.unlock()
+            guard last < since else { return }
+            event("스피커로 쓰기: 소리 끊김 뒤 노트북에서 오는 게 없어 다시 연결")
+            old.cancel()
+            Task { @MainActor in
+                await old.value
+                guard self.on, self.task == old else { return }
+                self.closed()
+                self.task = nil
+                self.start()
             }
         }
     }
@@ -386,6 +409,7 @@ final class Speaker: ObservableObject {
 
     private func feed(_ d: Data) {
         feedLock.lock(); defer { feedLock.unlock() }
+        lastRx = CACurrentMediaTime()
         buf.append(contentsOf: d)
         var off = 0
         while buf.count - off >= 5 {
@@ -484,7 +508,7 @@ struct SoundCard: View {
             return Look(symbol: "clock.arrow.2.circlepath", color: .orange, title: "맞추는 중",
                         detail: "\(speaker.heardMs) → \(speaker.targetMs)ms · 맞춰진 뒤에 들어 보세요", spinner: true)
         }
-        return Look(symbol: "checkmark.circle.fill", color: .green, title: "\(output)에서 나는 중",
+        return Look(symbol: "checkmark.circle.fill", color: .green, title: "\(output)에서 재생 중",
                     detail: "", spinner: false)
     }
 
@@ -520,9 +544,9 @@ struct SoundCard: View {
             .cardRow(afterTitle: true)
             if speaker.on { listenRow }
             CardDivider()
-            ChoiceRow(symbol: "airplayaudio", title: "소리 나갈 곳", value: speaker.outName)
+            ChoiceRow(symbol: "airplayaudio", title: "AirPlay", value: speaker.outName)
                 .overlay(RoutePicker(tint: .clear, active: .clear, onList: { $0 ? speaker.listOpened() : speaker.listClosed() })
-                    .accessibilityLabel("소리 나갈 곳").accessibilityValue(speaker.outName))
+                    .accessibilityLabel("AirPlay").accessibilityValue(speaker.outName))
             if !speaker.sendNote.isEmpty {
                 Text(speaker.sendNote).font(.subheadline).foregroundStyle(.secondary).cardRow(afterTitle: true)
             }

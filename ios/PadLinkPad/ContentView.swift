@@ -9,6 +9,7 @@ struct ContentView: View {
     @State private var picking = false
     @State private var screen = false
     @State private var showOnboarding = false
+    @State private var showSettings = false
     @State private var showSend = false
 
     var body: some View {
@@ -36,22 +37,14 @@ struct ContentView: View {
             }
             .background(Color(.systemGroupedBackground))
             .navigationTitle("PadLink")
-            .navigationBarTitleDisplayMode(.inline)
-            .modifier(SettingsButton(phone: false, pip: pip) { showOnboarding = true })
+            .modifier(SettingsButton(open: $showSettings, phone: false, pip: pip) { showOnboarding = true })
         }
         .background { PipStage(pip: pip, size: CGSize(width: 120, height: 90)) }
         .sheet(isPresented: $showOnboarding, onDismiss: { onboarded = true; Permissions.shared.run() }) {
             OnboardingView { showOnboarding = false }
         }
         .fullScreenCover(isPresented: $screen) { ScreenView() }
-        .onOpenURL { url in
-            if LaptopMusic.shared.openLink(url) { EventLog.shared.add("Apple Music 링크를 노트북으로") }
-            else if LanClient.shared.importLink(url) {
-                EventLog.shared.add("노트북 Wi-Fi 정보 받음(QR)")
-                link.restartLan()
-                link.laptopKnown = LanClient.shared.ready
-            }
-        }
+        .modifier(Incoming(link: link))
         .fileImporter(isPresented: $picking, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
             switch result {
             case .success(let urls): urls.forEach { link.sendFile($0) }
@@ -119,6 +112,9 @@ struct ContentView: View {
             return StatusLook(symbol: "lock.trianglebadge.exclamationmark", color: .orange, title: "노트북과 페어링이 필요해요",
                               detail: "「다시 연결」을 누르면 숫자가 떠요. 노트북 「장치 추가」 알림을 바로 누르고, 양쪽 숫자가 같으면 승인하세요",
                               spinner: false, action: "다시 연결")
+        case .otherLaptop:
+            return StatusLook(symbol: "exclamationmark.triangle.fill", color: .orange, title: "전에 쓰던 노트북과 달라요",
+                              detail: "", spinner: false, action: "확인하기")
         }
     }
 
@@ -128,6 +124,8 @@ struct ContentView: View {
             if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
         case .connected:
             link.checkWifi()
+        case .otherLaptop:
+            link.askLaptopAgain()
         default:
             link.reconnect()
         }
@@ -149,6 +147,8 @@ struct ContentView: View {
         case .routerBlocked: return "공유기가 기기끼리 막고 있어요 · 사진·파일·확장 화면은 공유기를 껐다 켜거나 아이폰 핫스팟에서"
         case .otherNetwork: return "노트북과 다른 Wi-Fi예요 · 사진·파일·확장 화면은 같은 Wi-Fi나 아이폰 핫스팟에서"
         case .noWifi: return "Wi-Fi가 꺼져 있어요 · 사진·파일·확장 화면은 같은 Wi-Fi에서 돼요"
+        case .wrongLaptop: return "노트북이 맞는지 확인하지 못해 붙지 않았어요 · 다른 Wi-Fi나 아이폰 핫스팟에서 써 주세요"
+        case .tlsFailed: return "노트북에는 닿는데 암호화 연결이 안 돼요 · 노트북에서 PadLink를 다시 켜 주세요"
         default: return "사진·파일·확장 화면은 노트북과 같은 Wi-Fi에서 돼요"
         }
     }
