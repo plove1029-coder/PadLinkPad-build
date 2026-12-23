@@ -142,12 +142,19 @@ class Client(socketserver.StreamRequestHandler):
         self.wfile.write(b"OK\n")
         self.frame(1, b'{"app":"PadLink"}')
         log("LINK 붙음")
-        self.connection.settimeout(15)
-        while True:
-            try:
-                if not self.connection.recv(65536): return
-            except TimeoutError:
-                self.frame(0, b"")
+        end = threading.Event()
+
+        def beat():
+            while not end.wait(15):
+                try: self.frame(0, b"")
+                except OSError: return
+        threading.Thread(target=beat, daemon=True).start()
+        try:
+            while len(h := self.rfile.read(5)) == 5:
+                body = self.rfile.read(struct.unpack(">I", h[1:])[0])
+                if h[0] == 3: log("앱 기록 " + body.decode("utf-8", "replace")[:200])  # PIP 켜짐·실패, 소리 쉼처럼 앱이 노트북에 알리는 것
+        finally:
+            end.set()
 
     def listen(self):
         self.wfile.write(b"OK\n")
