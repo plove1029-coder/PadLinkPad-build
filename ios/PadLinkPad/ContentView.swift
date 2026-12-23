@@ -36,8 +36,7 @@ struct ContentView: View {
                     MusicCard(enabled: link.connected && !link.wifi.isBad)
                     SoundCard()
                     ActivityCard()
-                    KeepAliveCard(pip: pip, tile: CGSize(width: 120, height: 90))
-                    HelpLinks(phone: false) { showOnboarding = true }
+                    HelpLinks(phone: false, pip: pip) { showOnboarding = true }
                 }
                 .padding(UI.edge)
                 .frame(maxWidth: 640)
@@ -47,6 +46,7 @@ struct ContentView: View {
             .navigationTitle("PadLink")
             .navigationBarTitleDisplayMode(.inline)
         }
+        .background { PipStage(pip: pip, size: CGSize(width: 120, height: 90)) }
         .sheet(isPresented: $showOnboarding, onDismiss: { onboarded = true; Permissions.shared.run() }) {
             OnboardingView { showOnboarding = false }
         }

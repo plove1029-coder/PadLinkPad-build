@@ -986,6 +986,8 @@ final class Link: NSObject, ObservableObject {
             LanClient.shared.update(json: text)
             DispatchQueue.main.async {
                 self.laptopKnown = LanClient.shared.ready
+                let name = LanClient.shared.laptopName
+                if self.connected, !name.isEmpty { self.deviceName = name }
                 let same = text == self.lastLanInfo && Date().timeIntervalSince(self.lastLanInfoAt) < 5
                 if self.lanMode, !self.lanUp, LanClient.shared.ready, !same {
                     self.lastLanInfo = text
@@ -1200,7 +1202,8 @@ extension Link: CBPeripheralDelegate {
             return
         }
         setBle(true)
-        DispatchQueue.main.async { self.deviceName = Self.label(p) }
+        let known = LanClient.shared.laptopName
+        DispatchQueue.main.async { self.deviceName = known.isEmpty ? Self.label(p) : known }
         setStatus("연결됨: \(Self.label(p))", .connected)
         send(type: Self.typeHello, text: "{\"app\":\"PadLinkPad\",\"ver\":\"\(ver)\"}")
         watchLock()

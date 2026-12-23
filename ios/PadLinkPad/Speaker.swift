@@ -16,6 +16,7 @@ final class Speaker: ObservableObject {
     @Published private(set) var sending = false
     @Published private(set) var sendNote = ""
     @Published private(set) var sendTarget = ""
+    @Published private(set) var sendArrived = false
     @Published private(set) var sendBusy = false
     @Published private(set) var sendWant = false
     private var restored = false
@@ -127,6 +128,7 @@ final class Speaker: ObservableObject {
     private var routeObs: NSObjectProtocol?
     private func fullVolumeOnLaptop(_ on: Bool) {
         if let o = routeObs { NotificationCenter.default.removeObserver(o); routeObs = nil }
+        checkArrived()
         guard on else { return }
         let apply: () -> Void = { [weak self] in
             guard let self, self.sending,
@@ -136,9 +138,19 @@ final class Speaker: ObservableObject {
             event("노트북으로 소리 보내기: 이 기기 볼륨 100%로(노트북 음악과 같은 크기)")
         }
         apply()
-        routeObs = NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { _ in
+        routeObs = NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.checkArrived()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { apply() }
         }
+    }
+
+    private func checkArrived() {
+        let out = AVAudioSession.sharedInstance().currentRoute.outputs.first
+        let name = (out?.portName ?? "").replacingOccurrences(of: "\u{A0}", with: " ")
+        let there = sending && (out?.portType == .airPlay || out?.portType == .bluetoothA2DP) && name == sendTarget
+        if sending { event("노트북으로 소리 보내기: 나가는 곳 「\(name)」 \(there ? "= 노트북" : "(노트북 아님, 고를 이름 「\(sendTarget)」)")") }
+        guard there != sendArrived else { return }
+        withAnimation(UI.move) { sendArrived = there }
     }
 
     func laptopWantsOn() {
@@ -165,6 +177,7 @@ final class Speaker: ObservableObject {
         guard on else { return }
         activeObs = NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             guard let self else { return }
+            self.checkArrived()
             self.lastVol = -1
             self.reportVolume(AVAudioSession.sharedInstance().outputVolume)
         }
@@ -477,8 +490,8 @@ struct SoundCard: View {
             .cardRow()
             Picker("소리", selection: Binding(get: { mode }, set: { choose($0) })) {
                 Text("끔").tag(Mode.off).accessibilityLabel("끔")
-                Text("듣기").tag(Mode.listen).accessibilityLabel("노트북 소리를 여기서 듣기")
-                Text("보내기").tag(Mode.send).accessibilityLabel("여기 소리를 노트북으로 보내기")
+                Text("여기서 듣기").tag(Mode.listen).accessibilityLabel("노트북 소리를 여기서 듣기")
+                Text("노트북으로").tag(Mode.send).accessibilityLabel("여기 소리를 노트북으로 보내기")
             }
             .pickerStyle(.segmented)
             .disabled(speaker.sendBusy)
@@ -543,13 +556,19 @@ struct SoundCard: View {
     }
 
     private var sendRow: some View {
-        HStack(spacing: UI.gap) {
-            RowIcon(symbol: "laptopcomputer")
-            Text("\(speaker.sendTarget.isEmpty ? "노트북" : speaker.sendTarget) 고르기").font(.body)
+        let name = speaker.sendTarget.isEmpty ? "노트북" : speaker.sendTarget
+        let there = speaker.sendArrived
+        return HStack(spacing: UI.gap) {
+            RowIcon(symbol: there ? "checkmark.circle.fill" : "laptopcomputer", color: there ? .green : .accentColor)
+            Text(there ? "\(name)에서 나는 중" : "\(name) 고르기").font(.body)
                 .lineLimit(1).minimumScaleFactor(0.8).truncationMode(.middle)
             Spacer(minLength: 8)
-            RoutePicker().frame(width: 44, height: 44).padding(.vertical, -14).padding(.trailing, -12)
+            Image(systemName: "airplayaudio").font(.body)
+                .foregroundStyle(there ? Color.secondary : Color.accentColor)
+                .frame(height: UI.edge)
+                .accessibilityHidden(true)
         }
         .cardRow()
+        .overlay(RoutePicker(tint: .clear, active: .clear).accessibilityLabel("소리 나갈 곳").accessibilityIdentifier("소리 나갈 곳"))
     }
 }

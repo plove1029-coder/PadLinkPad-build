@@ -273,27 +273,31 @@ struct ActivityCard: View {
     }
 }
 
-struct KeepAliveCard: View {
+struct PipStage: View {
     @ObservedObject var pip: PipKeeper
-    var tile = CGSize(width: 96, height: 72)
+    var size = CGSize(width: 96, height: 72)
 
     var body: some View {
-        AdaptiveStack(spacing: UI.gap) {
-            Group {
-                if let layer = pip.displayLayer {
-                    PipLayerView(layer: layer).id(ObjectIdentifier(layer))
-                } else {
-                    Color(white: 0.08)
-                }
-            }
-                .frame(width: tile.width, height: tile.height)
-                .clipShape(RoundedRectangle(cornerRadius: 10))
+        if let layer = pip.displayLayer {
+            PipLayerView(layer: layer).id(ObjectIdentifier(layer))
+                .frame(width: size.width, height: size.height)
+                .allowsHitTesting(false)
                 .accessibilityHidden(true)
+        }
+    }
+}
+
+struct KeepAliveRow: View {
+    @ObservedObject var pip: PipKeeper
+
+    var body: some View {
+        HStack(spacing: UI.gap) {
+            RowIcon(symbol: "pip")
             VStack(alignment: .leading, spacing: UI.line) {
-                Text("뒤에서 켜 두기").font(.headline)
+                Text("뒤에서 켜 두기").font(.body)
                 if !detail.isEmpty { Text(detail).font(.subheadline).foregroundStyle(.secondary) }
             }
-            .accessibilityElement(children: .combine)
+            .accessibilityHidden(true)
             Spacer(minLength: 8)
             Toggle("뒤에서 켜 두기", isOn: Binding(get: { want ?? pip.active }, set: { on in
                 guard on != pip.active else { want = nil; return }
@@ -304,12 +308,13 @@ struct KeepAliveCard: View {
             .labelsHidden()
             .tint(.green)
             .disabled(!pip.supported)
+            .accessibilityHint(detail)
             .padding(.trailing, 2)
+            .frame(height: UI.edge)
         }
         .animation(UI.move, value: pip.active)
         .onChange(of: pip.active) { _ in withAnimation(UI.move) { want = nil } }
         .cardRow()
-        .homeCard()
     }
 
     @State private var want: Bool?
@@ -324,10 +329,15 @@ struct KeepAliveCard: View {
 
 struct HelpLinks: View {
     let phone: Bool
+    var pip: PipKeeper?
     var onboarding: (() -> Void)?
 
     var body: some View {
         VStack(spacing: 0) {
+            if let pip {
+                KeepAliveRow(pip: pip)
+                CardDivider()
+            }
             if let onboarding {
                 Button(action: onboarding) { NavRow(symbol: "questionmark.circle", title: "사용 안내 다시 보기") }
                 CardDivider()
@@ -350,13 +360,13 @@ struct HelpView: View {
             ("노트북 음악은 어떻게 틀어요?",
              "홈 「Apple Music」에서 찾아 누르면 노트북 Apple Music에서 틀어요. 곡 옆 … 에서 「바로 다음에 재생」도 돼요. 단축어를 만들어 두었으면 Apple Music 앱 공유 › 「노트북에서 틀기」, 시리에게 「노트북에서 틀어줘」로도 틀어요."),
             ("노트북 소리를 여기서 들으려면",
-             "홈 「소리」에서 「듣기」를 고르세요. 노트북·다른 기기와 같은 때 나요. 어긋나게 들리면 상태 줄 오른쪽 ⓘ(기기 조정)에서 맞추세요."),
+             "홈 「소리」에서 「여기서 듣기」를 고르세요. 노트북·다른 기기와 같은 때 나요. 어긋나게 들리면 상태 줄 오른쪽 ⓘ(기기 조정)에서 맞추세요."),
             ("여기서 튼 소리를 노트북으로 보내려면",
-             "홈 「소리」에서 「보내기」를 고르고, 아래에 뜨는 목록에서 노트북을 고르세요. 이 기기는 조용해지고 노트북·다른 기기에서 나요. 「듣기」와 함께 켤 수는 없어요."),
+             "홈 「소리」에서 「노트북으로」를 고르고, 아래에 생긴 줄을 눌러 목록에서 노트북을 고르세요. 이 기기는 조용해지고 노트북·다른 기기에서 나요. 「여기서 듣기」와 함께 켤 수는 없어요."),
             ("소리 크기는 어디서 바꿔요?",
              "홈 「소리 › 볼륨 믹서」에서 노트북·기기·앱마다 바꿔요. 기기 옆 ON·OFF를 누르면 그 기기에서 듣기가 켜지고 꺼져요(한 번이라도 들은 기기만 나와요). 노트북 트레이 왼쪽 클릭 › 「볼륨 믹서…」도 같은 화면이에요."),
             ("클립보드는 어떻게 오가요?",
-             "글·사진을 복사하면 노트북으로, 노트북에서 복사하면 여기로 저절로 와요. 앱을 닫아도 오가게 하려면 홈의 「뒤에서 켜 두기」를 켜세요."),
+             "글·사진을 복사하면 노트북으로, 노트북에서 복사하면 여기로 저절로 와요. 앱을 닫아도 오가게 하려면 홈 맨 아래 「뒤에서 켜 두기」를 켜세요."),
             ("「붙여넣기 허용」 창이 계속 떠요",
              "설정 › PadLink › 다른 앱에서 붙여넣기 › 허용으로 바꾸면 더 묻지 않아요."),
             ("받은 파일은 어디 있어요?",

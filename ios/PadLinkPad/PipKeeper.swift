@@ -27,6 +27,8 @@ final class PipKeeper: NSObject, ObservableObject {
                                                                : !UserDefaults.standard.bool(forKey: PipKeeper.offKey)
     private var autoTried = false
     private var activeObserver: NSObjectProtocol?
+    private var backgroundObserver: NSObjectProtocol?
+    private var returning = false
 
     func setup() {
         guard !didSetup else { return }
@@ -86,6 +88,9 @@ final class PipKeeper: NSObject, ObservableObject {
         activeObserver = NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             self?.autoStart()
         }
+        backgroundObserver = NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.autoTried = false
+        }
         render()
         timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             self?.render()
@@ -100,6 +105,8 @@ final class PipKeeper: NSObject, ObservableObject {
         suspendedObservation = nil
         if let o = activeObserver { NotificationCenter.default.removeObserver(o) }
         activeObserver = nil
+        if let o = backgroundObserver { NotificationCenter.default.removeObserver(o) }
+        backgroundObserver = nil
         controller?.delegate = nil
         controller = nil
         displayLayer?.flush()
@@ -147,7 +154,9 @@ final class PipKeeper: NSObject, ObservableObject {
         guard wanted, !autoTried else { return }
         Permissions.shared.whenDone { [weak self] in
             guard let self, self.wanted, !self.autoTried, UIApplication.shared.applicationState == .active,
-                  let c = self.controller, c.isPictureInPicturePossible, !c.isPictureInPictureActive else { return }
+                  let c = self.controller else { return }
+            if c.isPictureInPictureActive { self.autoTried = true; return }
+            guard c.isPictureInPicturePossible else { return }
             self.autoTried = true
             event("PIP 저절로 켜는 중(앱 열림)")
             c.startPictureInPicture()
@@ -231,12 +240,14 @@ extension PipKeeper: AVPictureInPictureControllerDelegate {
         DispatchQueue.main.async {
             self.active = false
             if Self.offByDefault && !self.wanted { self.tearDown() }
+            if self.returning { self.returning = false; self.autoTried = false; self.autoStart() }
         }
         event("PIP 꺼짐")
     }
 
     func pictureInPictureController(_ c: AVPictureInPictureController,
                                     restoreUserInterfaceForPictureInPictureStopWithCompletionHandler done: @escaping (Bool) -> Void) {
+        DispatchQueue.main.async { self.returning = true }
         done(true)
     }
 

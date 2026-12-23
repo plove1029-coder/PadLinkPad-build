@@ -754,7 +754,7 @@ struct MusicCard: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityHint("소리 카드의 「듣기」를 켜요")
+                .accessibilityHint("소리 카드의 「여기서 듣기」를 켜요")
             }
             if !music.note.isEmpty {
                 Text(music.note).font(.subheadline).foregroundStyle(.secondary).cardRow(afterTitle: true)

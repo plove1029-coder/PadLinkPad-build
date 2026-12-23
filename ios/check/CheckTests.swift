@@ -55,30 +55,47 @@ final class CheckTests: XCTestCase {
         app.swipeUp()
         sleep(1)
         check(text("진단 기록 보기").exists, "홈: 맨 아래 진단 기록 보기까지 내려감")
+        let keep = app.switches["뒤에서 켜 두기"]
+        reveal(keep)
+        check(keep.exists, "홈: 뒤에서 켜 두기 스위치가 있음")
+        if device == "pad" { check(keep.value as? String == "1", "홈: 앱을 열면 뒤에서 켜 두기(PIP)가 저절로 켜짐") }
+        oneLine("홈 아래")
         shot("home-2")
     }
 
     func test2Sound() {
-        let send = segment("여기 소리를 노트북으로 보내기", "보내기"), listen = segment("노트북 소리를 여기서 듣기", "듣기"), off = segment("끔", "끔")
+        let send = segment("여기 소리를 노트북으로 보내기", "노트북으로"), listen = segment("노트북 소리를 여기서 듣기", "여기서 듣기"), off = segment("끔", "끔")
         reveal(send)
-        guard send.exists else { check(false, "소리: 보내기 칸이 있음"); return }
+        guard send.exists else { check(false, "소리: 노트북으로 칸이 있음"); return }
         send.tap()
-        check(text("준비하는 중이에요").waitForExistence(timeout: 2), "소리: 보내기를 누르면 준비하는 중 표시")
-        check(text("LAPTOP-ABC1234 고르기").waitForExistence(timeout: 8), "소리: 보내기가 켜지면 고를 이름이 뜸")
+        check(text("준비하는 중이에요").waitForExistence(timeout: 2), "소리: 노트북으로를 누르면 준비하는 중 표시")
+        let pick = text("LAPTOP-ABC1234 고르기")
+        check(pick.waitForExistence(timeout: 8), "소리: 노트북으로가 켜지면 고를 이름이 뜸")
         sleep(1)
         shot("sound-send")
-        oneLine("소리(보내기)")
+        oneLine("소리(노트북으로)")
+        if pick.exists {
+            let at = CGPoint(x: pick.frame.minX + 2, y: pick.frame.midY)
+            let over = app.buttons.allElementsBoundByIndex.filter { $0.frame.contains(at) }
+            info("소리: 고르기 줄 왼쪽 끝을 덮는 단추" + (over.isEmpty ? " 없음" : over.map { " 「\($0.label)」 \(Int($0.frame.width))×\(Int($0.frame.height))" }.joined()))
+            pick.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.5)).tap()
+            sleep(2)
+            shot("sound-pick")
+            app.navigationBars.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            sleep(1)
+        }
+        reveal(off)
         off.tap()
-        check(gone(text("LAPTOP-ABC1234 고르기"), 8), "소리: 끔을 누르면 보내기 줄이 사라짐")
+        check(gone(pick, 8), "소리: 끔을 누르면 고르기 줄이 사라짐")
         check(gone(text("끄는 중이에요"), 8), "소리: 끄는 중 표시가 끝남")
         sleep(1)
         listen.tap()
-        check(text("나는 중").waitForExistence(timeout: 15), "소리: 듣기를 누르면 소리가 남")
+        check(text("나는 중").waitForExistence(timeout: 15), "소리: 여기서 듣기를 누르면 소리가 남")
         sleep(1)
         shot("sound-listen")
-        oneLine("소리(듣기)")
+        oneLine("소리(여기서 듣기)")
         off.tap()
-        check(gone(text("나는 중"), 8), "소리: 끔을 누르면 듣기 줄이 사라짐")
+        check(gone(text("나는 중"), 8), "소리: 끔을 누르면 나는 중 줄이 사라짐")
     }
 
     func test3Mixer() {
@@ -293,9 +310,11 @@ final class CheckTests: XCTestCase {
 
     private func oneLine(_ place: String) {
         let titles = app.navigationBars.staticTexts.allElementsBoundByIndex.map(\.label)
+        let rows = app.buttons.allElementsBoundByIndex.map(\.frame)
         let folded = app.staticTexts.allElementsBoundByIndex.filter {
-            let s = $0.label
-            return s.count <= 24 && !s.contains(",") && !s.hasSuffix("요") && !s.hasSuffix(".") && !titles.contains(s) && $0.frame.height > 34
+            let s = $0.label, f = $0.frame
+            let row = rows.contains { abs($0.minY - f.minY) < 1 && abs($0.height - f.height) < 1 }
+            return s.count <= 24 && !s.contains(",") && !s.hasSuffix("요") && !s.hasSuffix(".") && !titles.contains(s) && f.height > (row ? 64 : 34)
         }
         check(folded.isEmpty, "\(place): 이름과 숫자가 모두 한 줄" + folded.map { " 「\($0.label)」 \(Int($0.frame.height))pt" }.joined())
     }

@@ -43,15 +43,15 @@ struct PhoneView: View {
                         MusicCard(enabled: link.connected && link.wifi == .ok)
                         SoundCard()
                         ActivityCard()
-                        KeepAliveCard(pip: pip)
                     }
-                    HelpLinks(phone: true) { showOnboarding = true }
+                    HelpLinks(phone: true, pip: laptop ? pip : nil) { showOnboarding = true }
                 }
                 .padding(UI.edge)
             }
             .background(Color(.systemGroupedBackground))
             .navigationTitle("PadLink")
         }
+        .background { if laptop { PipStage(pip: pip) } }
         .sheet(isPresented: $showOnboarding, onDismiss: { onboarded = true; Permissions.shared.skipAll() }) {
             OnboardingView(phone: true) { showOnboarding = false }
         }
