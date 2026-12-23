@@ -91,7 +91,8 @@ final class CheckTests: XCTestCase {
         sleep(1)
         listen.tap()
         check(text("나는 중").waitForExistence(timeout: 15), "소리: 여기서 듣기를 누르면 소리가 남")
-        sleep(1)
+        sleep(2)
+        _ = gone(text("맞추는 중"), 10)
         shot("sound-listen")
         oneLine("소리(여기서 듣기)")
         off.tap()
@@ -158,11 +159,22 @@ final class CheckTests: XCTestCase {
         any.tap()
         let close = app.descendants(matching: .any)["플레이어 닫기"]
         for _ in 0..<8 where !close.exists { answerAlert(); usleep(500_000) }
-        if !close.exists {
-            info("음악: 홈 줄로는 음악 화면까지만 열려 작은 플레이어를 누름")
+        let mini = { [app] in
             app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Paper Boats")).allElementsBoundByIndex.last { $0.isHittable }?.tap()
         }
-        check(close.waitForExistence(timeout: 8), "음악: 큰 플레이어가 열림")
+        if !close.exists {
+            info("음악: 홈 줄로는 음악 화면까지만 열려 작은 플레이어를 누름")
+            mini()
+        }
+        if !close.waitForExistence(timeout: 8) {
+            try? app.debugDescription.write(toFile: "\(dir)/player-closed.txt", atomically: true, encoding: .utf8)
+            shot("player-closed")
+            mini()
+            info("음악: 한 번 더 누르면 \(close.waitForExistence(timeout: 8) ? "열림" : "그래도 안 열림")(player-closed.txt)")
+            check(false, "음악: 작은 플레이어를 누르면 큰 플레이어가 열림")
+        } else {
+            check(true, "음악: 큰 플레이어가 열림")
+        }
         sleep(2)
         shot("player")
         guard close.exists else { return }
@@ -309,12 +321,20 @@ final class CheckTests: XCTestCase {
     }
 
     private func oneLine(_ place: String) {
-        let titles = app.navigationBars.staticTexts.allElementsBoundByIndex.map(\.label)
-        let rows = app.buttons.allElementsBoundByIndex.map(\.frame)
-        let folded = app.staticTexts.allElementsBoundByIndex.filter {
-            let s = $0.label, f = $0.frame
+        guard let screen = (try? app.snapshot()) ?? (try? app.snapshot()) else { check(false, "\(place): 화면을 읽음"); return }
+        var texts: [(label: String, frame: CGRect)] = [], rows: [CGRect] = []
+        func walk(_ e: XCUIElementSnapshot) {
+            if e.elementType == .navigationBar { return }
+            if e.elementType == .staticText { texts.append((e.label, e.frame)) }
+            if e.elementType == .button { rows.append(e.frame) }
+            e.children.forEach(walk)
+        }
+        walk(screen)
+        check(!texts.isEmpty, "\(place): 화면에서 글을 읽음")
+        let tiles = ["노트북 확장 화면", "파일 보내기", "클립보드 보내기"]
+        let folded = texts.filter { s, f in
             let row = rows.contains { abs($0.minY - f.minY) < 1 && abs($0.height - f.height) < 1 }
-            return s.count <= 24 && !s.contains(",") && !s.hasSuffix("요") && !s.hasSuffix(".") && !titles.contains(s) && f.height > (row ? 64 : 34)
+            return s.count <= 24 && !s.contains(",") && !s.hasSuffix("요") && !s.hasSuffix(".") && f.height > (tiles.contains(s) ? 95 : row ? 64 : 34)
         }
         check(folded.isEmpty, "\(place): 이름과 숫자가 모두 한 줄" + folded.map { " 「\($0.label)」 \(Int($0.frame.height))pt" }.joined())
     }

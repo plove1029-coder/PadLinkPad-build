@@ -50,7 +50,7 @@ echo "$ID" > "$OUT/udid"
 ( xcrun simctl boot "$ID"; xcrun simctl bootstatus "$ID" -b ) > "$OUT/boot.log" 2>&1 &
 BOOT=$!
 
-xcodebuild -project PadLinkPad.xcodeproj -scheme PadLinkPadCheck -configuration Debug -sdk iphonesimulator \
+[ -n "${BUILT:-}" ] || xcodebuild -project PadLinkPad.xcodeproj -scheme PadLinkPadCheck -configuration Debug -sdk iphonesimulator \
   -destination 'generic/platform=iOS Simulator' -derivedDataPath ../build -quiet ARCHS=arm64 COMPILER_INDEX_STORE_ENABLE=NO build-for-testing > "$OUT/build.log" 2>&1 \
   || fail "$WHAT" "시뮬레이터용 컴파일 실패" "$OUT/build.log"
 wait $BOOT

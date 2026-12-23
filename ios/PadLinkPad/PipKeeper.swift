@@ -136,7 +136,7 @@ final class PipKeeper: NSObject, ObservableObject {
         }
         remember(true)
         guard c.isPictureInPicturePossible else {
-            log("아직 PIP를 켤 수 없음 — 왼쪽 미리보기에 PadLink 그림이 보이는지 확인")
+            log("아직 PIP를 켤 수 없음(홈 뒤에 둔 그림이 화면에 붙었는지 확인)")
             return
         }
         log("PIP 켜는 중")
