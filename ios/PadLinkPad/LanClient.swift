@@ -95,31 +95,28 @@ final class LanClient {
     }
 
     @discardableResult
-    func request(_ command: String, body: Body = .none, sink: ((Data) throws -> Void)? = nil) async throws -> Int64 {
+    func request(_ command: String, body: Body = .none, sink: ((Data) throws -> Void)? = nil, sent: ((Int) -> Void)? = nil) async throws -> Int64 {
         let c = try await connect()
         defer { c.close() }
         return try await withTaskCancellationHandler {
-            try await requestOn(c, command, body: body, sink: sink)
+            try await requestOn(c, command, body: body, sink: sink, sent: sent)
         } onCancel: {
             c.close()
         }
     }
 
-    private func requestOn(_ c: Conn, _ command: String, body: Body, sink: ((Data) throws -> Void)?) async throws -> Int64 {
+    private func requestOn(_ c: Conn, _ command: String, body: Body, sink: ((Data) throws -> Void)?, sent: ((Int) -> Void)?) async throws -> Int64 {
         try await c.send(Data("PL1 \(token) \(command)\n".utf8))
+        func pour(_ url: URL) async throws {
+            let h = try FileHandle(forReadingFrom: url)
+            defer { try? h.close() }
+            while let d = try h.read(upToCount: 256 * 1024), !d.isEmpty { try await c.send(d); sent?(d.count) }
+        }
         switch body {
         case .none: break
         case .data(let d): try await c.send(d)
-        case .file(let url, _):
-            let h = try FileHandle(forReadingFrom: url)
-            defer { try? h.close() }
-            while let d = try h.read(upToCount: 256 * 1024), !d.isEmpty { try await c.send(d) }
-        case .files(let urls):
-            for url in urls {
-                let h = try FileHandle(forReadingFrom: url)
-                defer { try? h.close() }
-                while let d = try h.read(upToCount: 256 * 1024), !d.isEmpty { try await c.send(d) }
-            }
+        case .file(let url, _): try await pour(url)
+        case .files(let urls): for url in urls { try await pour(url) }
         }
         let line = try await c.readLine()
         let parts = line.split(separator: " ")

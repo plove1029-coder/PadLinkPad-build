@@ -136,7 +136,8 @@ struct MixerView: View {
                     .homeCard()
                 }
                 section("", mixer.rows.filter { $0.k == "master" })
-                section("기기", mixer.rows.filter { $0.k != "app" && $0.k != "master" })
+                section("재생 중", mixer.rows.filter { $0.k == "air" })
+                section("기기", mixer.rows.filter { !["app", "master", "air"].contains($0.k) })
                 section("앱", mixer.rows.filter { $0.k == "app" })
             }
             .padding(UI.edge)

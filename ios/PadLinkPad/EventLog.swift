@@ -1,16 +1,19 @@
-import Foundation
+import SwiftUI
 
 struct Activity: Identifiable {
     let id = UUID()
+    let at = Date()
     let time: String
     let text: String
     let isError: Bool
+    let isText: Bool
 }
 
 final class EventLog: ObservableObject {
     static let shared = EventLog()
     @Published private(set) var lines: [String] = []
     @Published private(set) var activities: [Activity] = []
+    @Published private(set) var failure: Activity?
     private let fmt: DateFormatter = {
         let f = DateFormatter()
         f.dateFormat = "HH:mm:ss"
@@ -30,12 +33,17 @@ final class EventLog: ObservableObject {
         }
     }
 
-    func addActivity(_ s: String, error: Bool) {
-        let a = Activity(time: shortFmt.string(from: Date()), text: s, isError: error)
+    func addActivity(_ s: String, error: Bool, text: Bool) {
+        let a = Activity(time: shortFmt.string(from: Date()), text: s, isError: error, isText: text)
         DispatchQueue.main.async {
             self.activities.insert(a, at: 0)
             if self.activities.count > 20 { self.activities.removeLast(self.activities.count - 20) }
+            if error { self.setFailure(a) } else if let f = self.failure, !text || f.isText { self.setFailure(nil) }
         }
+    }
+
+    func setFailure(_ a: Activity?) {
+        withAnimation(UI.move) { failure = a }
     }
 }
 
@@ -46,6 +54,6 @@ func event(_ s: String) {
     DispatchQueue.main.async { Link.shared?.send(type: Link.typeEvent, text: s) }
 }
 
-func activity(_ s: String, error: Bool = false) {
-    EventLog.shared.addActivity(s, error: error)
+func activity(_ s: String, error: Bool = false, text: Bool = false) {
+    EventLog.shared.addActivity(s, error: error, text: text)
 }

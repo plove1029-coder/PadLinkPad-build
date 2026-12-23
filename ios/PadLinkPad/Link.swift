@@ -1,5 +1,6 @@
 import CoreBluetooth
 import Network
+import SwiftUI
 import UIKit
 import UserNotifications
 
@@ -132,7 +133,7 @@ final class Link: NSObject, ObservableObject {
         log(s)
     }
 
-    private var blePhase = Phase.starting
+    @Published private(set) var blePhase = Phase.starting
     private func bleStatus(_ s: String, _ phase: Phase) {
         blePhase = phase
         if lanMode { log("블루투스: \(s)"); return }
@@ -280,7 +281,7 @@ final class Link: NSObject, ObservableObject {
         lastChange = UIPasteboard.general.changeCount
         send(type: Self.typeClipboard, text: s)
         log("\(me) 클립보드 보냄(\(s.count)자)")
-        activity("클립보드 글 보냄 (\(s.count)자)")
+        activity("클립보드 글 보냄 (\(s.count)자)", text: true)
     }
 
     private var unlockedAt = Date.distantPast
@@ -323,7 +324,7 @@ final class Link: NSObject, ObservableObject {
         guard !s.isEmpty, s != lastFromLaptop else { return }
         send(type: Self.typeClipboard, text: s)
         log("\(me) 클립보드 보냄(\(s.count)자)")
-        activity("클립보드 글 보냄 (\(s.count)자)")
+        activity("클립보드 글 보냄 (\(s.count)자)", text: true)
     }
 
 
@@ -404,7 +405,7 @@ final class Link: NSObject, ObservableObject {
             }
             guard !files.isEmpty else {
                 event("\(self.me) 클립보드 사진·영상을 읽지 못함(\(providers.count)개)")
-                activity("클립보드를 읽지 못했어요 — 설정 › PadLink › 다른 앱에서 붙여넣기 › 허용", error: true)
+                activity("클립보드를 읽지 못했어요 — 설정 › PadLink › 다른 앱에서 붙여넣기 › 허용", error: true, text: true)
                 await bt.end()
                 return
             }
@@ -420,8 +421,10 @@ final class Link: NSObject, ObservableObject {
             await MainActor.run { self.lastMediaList = (list, Date()) }
             let t0 = Date()
             event("\(what) 보내기 시작(\(kb)KB, \(Self.appState()))")
+            let m = self.begin(what, sending: true, size: total)
+            defer { self.finish(m) }
             do {
-                try await LanClient.shared.request("PUTM \(total) \(list)", body: .files(files))
+                try await LanClient.shared.request("PUTM \(total) \(list)", body: .files(files), sent: { self.advance(m, $0) })
                 event("\(self.me) \(what) 보냄(\(kb)KB, \(String(format: "%.1f", Date().timeIntervalSince(t0)))초)")
                 activity("\(what) 보냄 (\(kb)KB)")
             } catch {
@@ -435,7 +438,7 @@ final class Link: NSObject, ObservableObject {
     private func sendPasteboardImage(background bg: Bool) {
         guard let d = pasteboardImageData() else {
             event("\(me) 클립보드 사진을 읽지 못함\(bg ? "(뒤에 있을 때)" : "") — 설정 > PadLink > 다른 앱에서 붙여넣기 > 허용")
-            activity("클립보드를 읽지 못했어요 — 설정 › PadLink › 다른 앱에서 붙여넣기 › 허용", error: true)
+            activity("클립보드를 읽지 못했어요 — 설정 › PadLink › 다른 앱에서 붙여넣기 › 허용", error: true, text: true)
             return
         }
         sendImage(d)
@@ -570,12 +573,14 @@ final class Link: NSObject, ObservableObject {
             let bt = await BackgroundTime("파일 받기")
             let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             let url = Self.unique(dir.appendingPathComponent(Self.safeName(name)))
+            let m = self.begin(name, sending: false, size: size)
+            defer { self.finish(m) }
             do {
                 FileManager.default.createFile(atPath: url.path, contents: nil)
                 let h = try FileHandle(forWritingTo: url)
                 defer { try? h.close() }
                 event("파일 받기 시작: \(url.lastPathComponent)(\(size / 1024)KB, \(Self.appState()))")
-                try await LanClient.shared.request("GETF \(id)") { try h.write(contentsOf: $0) }
+                try await LanClient.shared.request("GETF \(id)", sink: { try h.write(contentsOf: $0); self.advance(m, $0.count) })
                 event("파일 받음: \(url.lastPathComponent) — 「파일」 앱 › \(place) › PadLink")
                 activity("파일 받음: \(url.lastPathComponent) — 「파일」 앱 › PadLink")
                 await MainActor.run {
@@ -612,7 +617,9 @@ final class Link: NSObject, ObservableObject {
                 let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
                 let name = Data(url.lastPathComponent.utf8).base64EncodedString()
                 event("파일 보내기 시작: \(url.lastPathComponent)(\(size / 1024)KB, \(Self.appState()))")
-                try await LanClient.shared.request("PUTF \(size) \(name)", body: .file(url, size))
+                let m = self.begin(url.lastPathComponent, sending: true, size: size)
+                defer { self.finish(m) }
+                try await LanClient.shared.request("PUTF \(size) \(name)", body: .file(url, size), sent: { self.advance(m, $0) })
                 event("노트북으로 파일 보냄: \(url.lastPathComponent) (노트북 다운로드 › PadLink)")
                 activity("파일 보냄: \(url.lastPathComponent)")
             } catch {
@@ -679,17 +686,61 @@ final class Link: NSObject, ObservableObject {
     private static let bleMaxFile = 200 * 1024 * 1024
     private static let shrinkOver = 150 * 1024
 
-    @Published var bleProgress: (text: String, value: Double)?
+    struct Transfer: Equatable { let text: String; let left: String; let value: Double; let sending: Bool }
+    @Published private(set) var transfer: Transfer?
     private var progressAt = Date.distantPast
+
+    private final class Moving {
+        let what: String, sending: Bool, size: Int64, started = Date()
+        var done: Int64 = 0
+        init(_ what: String, sending: Bool, size: Int64) { self.what = what; self.sending = sending; self.size = size }
+    }
+    private var moving: [Moving] = []
+
+    private func begin(_ what: String, sending: Bool, size: Int64) -> Moving {
+        let m = Moving(what, sending: sending, size: size)
+        DispatchQueue.main.async { self.moving.append(m) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.05) { self.showTransfer(force: true) }
+        return m
+    }
+
+    private func advance(_ m: Moving, _ n: Int) {
+        DispatchQueue.main.async { m.done += Int64(n); self.showTransfer() }
+    }
+
+    private func finish(_ m: Moving) {
+        DispatchQueue.main.async { self.moving.removeAll { $0 === m }; self.showTransfer(force: true) }
+    }
+
+    private func showTransfer(force: Bool = false) {
+        guard force || Date().timeIntervalSince(progressAt) > 0.25 else { return }
+        progressAt = Date()
+        let list = moving.filter { Date().timeIntervalSince($0.started) > 1 }
+        guard let first = list.first else { setTransfer(nil); return }
+        let done = list.reduce(0) { $0 + $1.done }, size = max(1, list.reduce(0) { $0 + $1.size })
+        let sending = list.allSatisfy(\.sending), mixed = !sending && list.contains(where: \.sending)
+        let verb = mixed ? "주고받는 중" : sending ? "보내는 중" : "받는 중"
+        setTransfer(Transfer(text: "\(list.count == 1 ? first.what : "파일 \(list.count)개") \(verb)",
+                             left: Self.leftText(Double(done) / Double(size), Date().timeIntervalSince(first.started)),
+                             value: min(1, Double(done) / Double(size)), sending: sending))
+    }
+
+    private static func leftText(_ v: Double, _ sec: Double) -> String {
+        guard v > 0.03, v < 1, sec > 3 else { return "" }
+        let left = max(1, Int((sec / v - sec).rounded()))
+        return left < 90 ? "\(left)초 남음" : "\(Int((Double(left) / 60).rounded()))분 남음"
+    }
+
+    private func setTransfer(_ t: Transfer?) {
+        guard t != transfer else { return }
+        if (t == nil) == (transfer == nil) { transfer = t } else { withAnimation(UI.move) { transfer = t } }
+    }
 
     private func showProgress(_ verb: String, _ what: String, done: Int, size: Int, started: Date, force: Bool = false) {
         guard force || Date().timeIntervalSince(progressAt) > 0.5 else { return }
         progressAt = Date()
         let v = size > 0 ? Double(done) / Double(size) : 0
-        let sec = Date().timeIntervalSince(started)
-        var left = ""
-        if v > 0.05, sec > 2 { left = " · 약 \(max(1, Int(sec / v - sec)))초 남음" }
-        bleProgress = ("블루투스로 \(what) \(verb) \(Int(v * 100))%\(left)", v)
+        setTransfer(Transfer(text: "블루투스로 \(what) \(verb)", left: Self.leftText(v, Date().timeIntervalSince(started)), value: v, sending: verb == "보내는 중"))
     }
 
     private final class InTransfer {
@@ -771,7 +822,7 @@ final class Link: NSObject, ObservableObject {
 
     private func finishIn(_ x: InTransfer) {
         inT[x.t] = nil
-        if inT.isEmpty, outCur == nil { bleProgress = nil }
+        if inT.isEmpty, outCur == nil { setTransfer(nil) }
         let sec = max(0.1, Date().timeIntervalSince(x.started))
         let speed = "\(x.size / 1024)KB, \(Int(sec))초"
         if x.kind == "img" {
@@ -801,7 +852,7 @@ final class Link: NSObject, ObservableObject {
 
     private func failIn(_ x: InTransfer, _ why: String) {
         inT[x.t] = nil
-        if inT.isEmpty, outCur == nil { bleProgress = nil }
+        if inT.isEmpty, outCur == nil { setTransfer(nil) }
         try? x.handle?.close()
         if let u = x.url { try? FileManager.default.removeItem(at: u) }
         event("블루투스로 받기 실패(\(x.name)): \(why)")
@@ -932,7 +983,7 @@ final class Link: NSObject, ObservableObject {
         MainActor.assumeIsolated { o.bt?.end() }
         o.bt = nil
         if outCur === o { outCur = nil }
-        if inT.isEmpty, outQueue.isEmpty { bleProgress = nil }
+        if inT.isEmpty, outQueue.isEmpty { setTransfer(nil) }
         startNextOut()
     }
 
@@ -966,7 +1017,7 @@ final class Link: NSObject, ObservableObject {
             UIPasteboard.general.string = text
             lastChange = UIPasteboard.general.changeCount
             event("노트북 클립보드 받음(\(text.count)자, \(Self.appState())) — 넣기 \(lastChange != before ? "됨" : "안 됨")")
-            activity("클립보드 글 받음 (\(text.count)자)")
+            activity("클립보드 글 받음 (\(text.count)자)", text: true)
         case Self.typeHello:
             log("노트북 hello: \(text)")
         case Self.typeDiag:

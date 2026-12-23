@@ -76,6 +76,23 @@ struct NavRow: View {
     }
 }
 
+struct ValueRow: View {
+    let symbol: String
+    let title: String
+    let value: String
+
+    var body: some View {
+        HStack(spacing: UI.gap) {
+            RowIcon(symbol: symbol)
+            Text(title).font(.body)
+            Spacer(minLength: 8)
+            Text(value).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+        }
+        .accessibilityElement(children: .combine)
+        .cardRow()
+    }
+}
+
 struct ChoiceRow: View {
     let symbol: String
     let title: String
@@ -160,9 +177,11 @@ struct StatusHeader: View {
     var actionTitle: String?
     var action: () -> Void = {}
     var titleTrailing = ""
+    var expanded: Bool?
 
     var body: some View {
         VStack(alignment: .leading, spacing: UI.gap) {
+            HStack(spacing: 8) {
             AdaptiveStack(spacing: UI.gap) {
                 RowIcon(symbol: symbol, color: color, busy: spinner)
                 VStack(alignment: .leading, spacing: UI.line) {
@@ -180,6 +199,12 @@ struct StatusHeader: View {
                 }
             }
             .accessibilityElement(children: .combine)
+            if let expanded {
+                Image(systemName: "chevron.down").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+                    .rotationEffect(.degrees(expanded ? 180 : 0))
+                    .accessibilityHidden(true)
+            }
+            }
             if let a = actionTitle {
                 Button(a, action: action)
                     .buttonStyle(.borderedProminent)
@@ -218,19 +243,41 @@ struct NoticeRow: View {
 }
 
 struct TransferRow: View {
-    let text: String
-    let value: Double
+    let transfer: Link.Transfer
 
     var body: some View {
         VStack(alignment: .leading, spacing: UI.gap) {
             HStack(spacing: UI.gap) {
-                RowIcon(symbol: "dot.radiowaves.left.and.right")
-                Text(text).font(.body)
+                RowIcon(symbol: transfer.sending ? "arrow.up.circle" : "arrow.down.circle")
+                Text(transfer.text).font(.body).lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 0)
+                if !transfer.left.isEmpty {
+                    Text(transfer.left).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1).layoutPriority(1)
+                }
             }
-            ProgressView(value: value).accessibilityLabel(text)
+            .accessibilityElement(children: .combine)
+            ProgressView(value: transfer.value).accessibilityLabel(transfer.text)
+                .animation(UI.move, value: transfer.value)
         }
         .cardRow()
-        .background(Color.accentColor.opacity(0.1), in: RoundedRectangle(cornerRadius: UI.edge))
+        .homeCard()
+    }
+}
+
+struct HomeNotices: View {
+    @ObservedObject var link: Link
+    @ObservedObject var pip: PipKeeper
+    @ObservedObject private var log = EventLog.shared
+
+    var body: some View {
+        if let t = link.transfer { TransferRow(transfer: t) }
+        if let f = log.failure, Date().timeIntervalSince(f.at) < 3600 {
+            NoticeRow(symbol: "exclamationmark.circle.fill", text: f.text, actionTitle: "확인") { log.setFailure(nil) }
+        }
+        if let t = AppExpiry.notice { NoticeRow(symbol: "exclamationmark.triangle.fill", text: t) }
+        if link.connected, pip.supported, !pip.active, pip.wanted {
+            NoticeRow(symbol: "pip", text: "뒤에서 켜 두기가 꺼져 있어 앱을 닫으면 클립보드가 멈춰요", actionTitle: "켜기") { pip.start() }
+        }
     }
 }
 
@@ -278,31 +325,27 @@ struct SectionTitle: View {
 
 struct ActivityCard: View {
     @ObservedObject var log = EventLog.shared
-    var limit = 3
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            SectionTitle(text: "최근 활동").cardRow()
-            VStack(alignment: .leading, spacing: UI.gap) {
-                if log.activities.isEmpty {
-                    Text("아직 주고받은 게 없어요").font(.subheadline).foregroundStyle(.secondary)
-                } else {
-                    ForEach(log.activities.prefix(limit)) { a in
-                        HStack(spacing: UI.gap) {
-                            RowIcon(symbol: a.isError ? "exclamationmark.circle.fill" : "checkmark.circle", color: a.isError ? .orange : .green)
-                            AdaptiveStack(spacing: UI.line) {
-                                Text(a.text).font(.body)
-                                Spacer(minLength: 8)
-                                Text(a.time).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
-                            }
+        VStack(alignment: .leading, spacing: UI.gap) {
+            if log.activities.isEmpty {
+                Text("아직 주고받은 게 없어요").font(.subheadline).foregroundStyle(.secondary)
+            } else {
+                ForEach(log.activities) { a in
+                    HStack(spacing: UI.gap) {
+                        RowIcon(symbol: a.isError ? "exclamationmark.circle.fill" : "checkmark.circle", color: a.isError ? .orange : .green)
+                        AdaptiveStack(spacing: UI.line) {
+                            Text(a.text).font(.body)
+                            Spacer(minLength: 8)
+                            Text(a.time).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
                         }
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel("\(a.isError ? "문제, " : "")\(a.text), \(a.time)")
                     }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("\(a.isError ? "문제, " : "")\(a.text), \(a.time)")
                 }
             }
-            .cardRow(afterTitle: true)
         }
+        .cardRow()
         .homeCard()
     }
 }
@@ -357,30 +400,6 @@ struct KeepAliveRow: View {
     }
 }
 
-struct HelpLinks: View {
-    let phone: Bool
-    var pip: PipKeeper?
-    var onboarding: (() -> Void)?
-
-    var body: some View {
-        VStack(spacing: 0) {
-            if let pip {
-                KeepAliveRow(pip: pip)
-                CardDivider()
-            }
-            if let onboarding {
-                Button(action: onboarding) { NavRow(symbol: "questionmark.circle", title: "사용 안내 다시 보기") }
-                CardDivider()
-            }
-            NavigationLink { HelpView(phone: phone) } label: { NavRow(symbol: "lightbulb", title: "도움말") }
-            CardDivider()
-            NavigationLink { DiagnosticsView().environmentObject(EventLog.shared) } label: { NavRow(symbol: "stethoscope", title: "진단 기록 보기") }
-        }
-        .buttonStyle(.plain)
-        .homeCard()
-    }
-}
-
 struct HelpView: View {
     let phone: Bool
     private var device: String { phone ? "iPhone" : "iPad" }
@@ -396,7 +415,7 @@ struct HelpView: View {
             ("소리 크기는 어디서 바꿔요?",
              "홈 「소리 › 볼륨 믹서」에서 노트북·기기·앱마다 바꿔요. 기기 옆 ON·OFF를 누르면 그 기기에서 듣기가 켜지고 꺼져요(한 번이라도 들은 기기만 나와요). 노트북 트레이 왼쪽 클릭 › 「볼륨 믹서…」도 같은 화면이에요."),
             ("클립보드는 어떻게 오가요?",
-             "글·사진을 복사하면 노트북으로, 노트북에서 복사하면 여기로 저절로 와요. 앱을 닫아도 오가게 하려면 홈 맨 아래 「뒤에서 켜 두기」를 켜세요."),
+             "글·사진을 복사하면 노트북으로, 노트북에서 복사하면 여기로 저절로 와요. 앱을 닫아도 오가게 하려면 홈 오른쪽 위 톱니를 눌러 「뒤에서 켜 두기」를 켜세요."),
             ("「붙여넣기 허용」 창이 계속 떠요",
              "설정 › PadLink › 다른 앱에서 붙여넣기 › 허용으로 바꾸면 더 묻지 않아요."),
             ("받은 파일은 어디 있어요?",

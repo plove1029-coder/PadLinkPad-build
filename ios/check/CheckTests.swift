@@ -5,7 +5,7 @@ final class CheckTests: XCTestCase {
     private var dir: String { env["CHECK_DIR"] ?? "/tmp/padlink-check" }
     private var device: String { env["CHECK_DEVICE"] ?? "device" }
     private let app = XCUIApplication()
-    private let master = "마스터 (iPhone 13 Pro)"
+    private let master = "iPhone 13 Pro"
     private static var orders = 0
 
     override func setUp() {
@@ -27,8 +27,9 @@ final class CheckTests: XCTestCase {
                 app.launch()
                 connect()
             }
+            guard openSettings() else { continue }
             let open = app.buttons["사용 안내 다시 보기"]
-            for _ in 0..<2 { reveal(open) }
+            reveal(open)
             guard open.exists else { check(false, "안내\(tag): 다시 보기 단추가 있음"); continue }
             open.tap()
             check(text("노트북과 연결하기").waitForExistence(timeout: 5), "안내\(tag): 첫 장이 열림")
@@ -52,15 +53,50 @@ final class CheckTests: XCTestCase {
         shot("home-1")
         touchSizes("홈")
         oneLine("홈")
+
+        text("노트북과 연결됨").tap()
+        check(text("클립보드 보내기").waitForExistence(timeout: 3), "홈: 연결 카드를 누르면 보내기가 펼쳐짐")
+        sleep(1)
+        shot("home-send")
+        text("노트북과 연결됨").tap()
+        check(gone(text("클립보드 보내기"), 3), "홈: 한 번 더 누르면 접힘")
+
+        order("file 4000000 8 여행 영상.mov")
+        check(text("여행 영상.mov 받는 중").waitForExistence(timeout: 5), "홈: 큰 파일을 받는 동안 진행 줄이 뜸")
+        check(text("초 남음").waitForExistence(timeout: 5), "홈: 남은 시간이 보임")
+        shot("home-transfer")
+        check(gone(text("받는 중"), 15), "홈: 다 받으면 진행 줄이 사라짐")
+        order("file 1000 0 빈 파일.zip")
+        let failed = text("파일을 받지 못했어요")
+        check(failed.waitForExistence(timeout: 8), "홈: 못 받으면 홈에 뜸")
+        sleep(1)
+        shot("home-failed")
+        app.buttons["확인"].firstMatch.tap()
+        check(gone(failed, 3), "홈: 확인을 누르면 사라짐")
+
         app.swipeUp()
         sleep(1)
-        check(text("진단 기록 보기").exists, "홈: 맨 아래 진단 기록 보기까지 내려감")
-        let keep = app.switches["뒤에서 켜 두기"]
-        reveal(keep)
-        check(keep.exists, "홈: 뒤에서 켜 두기 스위치가 있음")
-        if device == "pad" { check(keep.value as? String == "1", "홈: 앱을 열면 뒤에서 켜 두기(PIP)가 저절로 켜짐") }
-        oneLine("홈 아래")
         shot("home-2")
+    }
+
+    func test1HomeSettings() {
+        guard openSettings() else { return }
+        for row in ["도움말", "사용 안내 다시 보기", "버전", "진단 기록 보기"] { check(text(row).exists, "설정: \(row) 줄이 있음") }
+        let keep = app.switches["뒤에서 켜 두기"]
+        check(keep.exists, "설정: 뒤에서 켜 두기 스위치가 있음")
+        if device == "pad" { check(keep.value as? String == "1", "설정: 앱을 열면 뒤에서 켜 두기(PIP)가 저절로 켜짐") }
+        sleep(1)
+        shot("settings")
+        touchSizes("설정")
+        oneLine("설정")
+        order("file 1000 1 메모.txt")
+        app.buttons["최근 활동"].firstMatch.tap()
+        check(text("파일 받음: 메모").waitForExistence(timeout: 8), "설정: 최근 활동에 받은 파일이 보임")
+        sleep(4)
+        check(app.navigationBars["최근 활동"].exists, "설정: 최근 활동이 저절로 닫히지 않음")
+        shot("settings-activity")
+        app.navigationBars.buttons.firstMatch.tap()
+        check(app.navigationBars["설정"].waitForExistence(timeout: 4), "설정: 되돌아오면 설정")
     }
 
     func test2Sound() {
@@ -115,11 +151,12 @@ final class CheckTests: XCTestCase {
         touchSizes("믹서")
         oneLine("믹서")
         let bar = app.sliders[master]
-        check(value(bar) == 80, "믹서: 마스터가 노트북 값 80 (보인 값 \(value(bar)))")
+        check(value(bar) == 80, "믹서: 보내는 폰이 노트북 값 80 (보인 값 \(value(bar)))")
+        check(!app.sliders["모두"].exists, "믹서: AirPlay로 받는 동안 「모두」는 없음")
 
         order("record \(device)-slide")
         sleep(1)
-        for v in [90, 80, 50, 20] { order("vol master - \(v)"); sleep(2) }
+        for v in [90, 80, 50, 20] { order("vol air - \(v)"); sleep(2) }
         order("stop")
         check(value(bar) == 20, "믹서: 밖에서 바꾼 값 20을 따라옴 (보인 값 \(value(bar)))")
 
@@ -136,6 +173,15 @@ final class CheckTests: XCTestCase {
         check(near.contains(dropped), "믹서: 70까지 끌면 그 근처 (보인 값 \(dropped), 받는 값 \(near.lowerBound)–\(near.upperBound))")
         check(dropped == after, "믹서: 놓은 뒤 되돌아가지 않음 (\(dropped) → \(after))")
         check(after == there, "믹서: 노트북이 받은 값과 같음 (앱 \(after), 노트북 \(there))")
+
+        order("air off")
+        let all = app.sliders["모두"]
+        check(all.waitForExistence(timeout: 5), "믹서: AirPlay가 끝나면 「모두」가 나옴")
+        sleep(1)
+        check(value(all) == 56, "믹서: 「모두」는 제 값 56 (보인 값 \(value(all)))")
+        check(!bar.exists && app.buttons["\(master) 스피커로 쓰기"].exists, "믹서: 그 폰은 기기 줄로 돌아옴")
+        shot("mixer-all")
+        oneLine("믹서(모두)")
     }
 
     func test4MixerSwitch() {
@@ -253,8 +299,17 @@ final class CheckTests: XCTestCase {
         guard row.exists else { check(false, "홈: 볼륨 믹서 줄이 있음"); return false }
         row.tap()
         let ok = app.sliders[master].waitForExistence(timeout: 10)
-        check(ok, "믹서: 열리고 마스터 막대가 보임")
+        check(ok, "믹서: 열리고 맨 위 막대가 보임")
         sleep(1)
+        return ok
+    }
+
+    private func openSettings() -> Bool {
+        let gear = app.navigationBars.buttons["설정"]
+        guard gear.waitForExistence(timeout: 5) else { check(false, "홈: 오른쪽 위에 설정이 있음"); return false }
+        gear.tap()
+        let ok = app.navigationBars["설정"].waitForExistence(timeout: 5)
+        check(ok, "설정: 톱니를 누르면 열림")
         return ok
     }
 

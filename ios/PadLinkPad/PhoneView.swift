@@ -5,8 +5,8 @@ import UniformTypeIdentifiers
 struct PhoneView: View {
     @StateObject private var link = Link(lan: true)
     @ObservedObject private var speaker = Speaker.shared
-    @ObservedObject private var log = EventLog.shared
     @ObservedObject private var pip = PipKeeper.shared
+    @Environment(\.openURL) private var openURL
     @AppStorage("onboarded") private var onboarded = false
     @State private var showOnboarding = false
     @State private var qrHint = false
@@ -29,27 +29,21 @@ struct PhoneView: View {
                         SendTiles(picking: $picking, link: link)
                             .transition(.move(edge: .top).combined(with: .opacity))
                     }
-                    if let p = link.bleProgress { TransferRow(text: p.text, value: p.value) }
-                    if let t = AppExpiry.notice { NoticeRow(symbol: "exclamationmark.triangle.fill", text: t) }
+                    HomeNotices(link: link, pip: pip)
                     if laptop {
-                        if link.connected, pip.supported, !pip.active, pip.wanted || !PipKeeper.offByDefault {
-                            NoticeRow(symbol: "pip", text: "뒤에서 켜 두기가 꺼져 있어 앱을 닫으면 클립보드가 멈춰요",
-                                      actionTitle: "켜기") { pip.start() }
-                        }
                         if link.connected, !link.classicOk {
                             NoticeRow(symbol: "link", text: "마우스 쓸 때 AssistiveTouch가 저절로 안 켜져요",
                                       actionTitle: "다시 연결", busy: link.classicRetrying) { link.retryClassic() }
                         }
                         MusicCard(enabled: link.connected && link.wifi == .ok)
                         SoundCard()
-                        ActivityCard()
                     }
-                    HelpLinks(phone: true, pip: laptop ? pip : nil) { showOnboarding = true }
                 }
                 .padding(UI.edge)
             }
             .background(Color(.systemGroupedBackground))
             .navigationTitle("PadLink")
+            .modifier(SettingsButton(phone: true, pip: laptop ? pip : nil) { showOnboarding = true })
         }
         .background { if laptop { PipStage(pip: pip) } }
         .sheet(isPresented: $showOnboarding, onDismiss: { onboarded = true; Permissions.shared.skipAll() }) {
@@ -93,7 +87,15 @@ struct PhoneView: View {
 
 
     @ViewBuilder private var statusHeader: some View {
-        if !laptop && qrHint {
+        if !link.connected, link.blePhase == .btOff || link.blePhase == .btDenied, !laptop || qrHint {
+            let off = link.blePhase == .btOff
+            StatusHeader(symbol: "exclamationmark.triangle.fill", color: .orange,
+                         title: off ? "블루투스가 꺼져 있어요" : "블루투스 권한이 필요해요",
+                         detail: off ? "설정에서 블루투스를 켜 주세요" : "설정 › PadLink › 블루투스를 켜 주세요",
+                         actionTitle: "설정 열기") {
+                if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+            }
+        } else if !laptop && qrHint {
             StatusHeader(symbol: "qrcode.viewfinder", color: .orange, title: "노트북 QR을 찍어 주세요",
                          detail: "블루투스로 노트북을 못 찾았어요. 노트북 트레이 PadLink 오른쪽 클릭 › 「아이폰 연결 QR…」을 카메라로 찍고 「PadLink에서 열기」를 눌러 주세요",
                          spinner: true)
@@ -105,8 +107,8 @@ struct PhoneView: View {
             StatusHeader(symbol: ok ? "checkmark.circle.fill" : "exclamationmark.circle.fill", color: ok ? .green : .orange,
                          title: ok ? "노트북과 연결됨" : "블루투스로 연결됨",
                          detail: ok ? "Wi-Fi"
-                                    : "Wi-Fi로는 노트북에 안 닿아요 · 글만 오가고 사진·파일·스피커로 쓰기는 같은 Wi-Fi에서 돼요",
-                         titleTrailing: link.deviceName.isEmpty ? "노트북" : link.deviceName)
+                                    : "Wi-Fi로는 노트북에 안 닿아요 · 글만 오가고 사진·파일·소리는 같은 Wi-Fi에서 돼요",
+                         titleTrailing: link.deviceName.isEmpty ? "노트북" : link.deviceName, expanded: showSend)
         } else {
             StatusHeader(symbol: "antenna.radiowaves.left.and.right", color: .gray, title: "노트북 찾는 중",
                          detail: "노트북 PadLink가 켜져 있는지, 같은 Wi-Fi인지 확인해 주세요. 계속 안 되면 QR을 다시 찍어 주세요",

@@ -14,6 +14,16 @@ struct NavStack<Content: View>: View {
     }
 }
 
+extension View {
+    @ViewBuilder func pushes<Next: View>(_ on: Binding<Bool>, @ViewBuilder to next: @escaping () -> Next) -> some View {
+        if #available(iOS 16, *) {
+            navigationDestination(isPresented: on, destination: next)
+        } else {
+            background { NavigationLink(isActive: on, destination: next) { EmptyView() }.hidden() }
+        }
+    }
+}
+
 struct Labeled<Value: View>: View {
     let title: String
     @ViewBuilder let value: () -> Value

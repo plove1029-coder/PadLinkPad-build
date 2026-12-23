@@ -14,6 +14,11 @@ enum AppExpiry {
         return plist["ExpirationDate"] as? Date
     }()
 
+    static var left: String? {
+        guard let hours = date.map({ $0.timeIntervalSinceNow / 3600 }), hours > 0 else { return nil }
+        return hours >= 24 ? "\(Int(hours / 24))일 남음" : hours >= 1 ? "\(Int(hours))시간 남음" : "1시간도 안 남음"
+    }
+
     static var notice: String? {
         guard let exp = date else { return nil }
         let hours = exp.timeIntervalSinceNow / 3600

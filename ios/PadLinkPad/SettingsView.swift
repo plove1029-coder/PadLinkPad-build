@@ -1,0 +1,67 @@
+import SwiftUI
+
+struct SettingsView: View {
+    let phone: Bool
+    let pip: PipKeeper?
+    let onboarding: () -> Void
+
+    var body: some View {
+        SettingsPage(title: "설정") {
+            if let pip { KeepAliveRow(pip: pip).homeCard() }
+            VStack(spacing: 0) {
+                NavigationLink { SettingsPage(title: "최근 활동") { ActivityCard() } } label: { NavRow(symbol: "clock", title: "최근 활동") }
+                CardDivider()
+                NavigationLink { HelpView(phone: phone) } label: { NavRow(symbol: "lightbulb", title: "도움말") }
+                CardDivider()
+                Button(action: onboarding) { NavRow(symbol: "questionmark.circle", title: "사용 안내 다시 보기") }
+            }
+            .buttonStyle(.plain)
+            .homeCard()
+            VStack(spacing: 0) {
+                ValueRow(symbol: "info.circle", title: "버전", value: DiagnosticsView.version)
+                CardDivider()
+                if let left = AppExpiry.left {
+                    ValueRow(symbol: "calendar", title: "앱 기한", value: left)
+                    CardDivider()
+                }
+                NavigationLink { DiagnosticsView().environmentObject(EventLog.shared) } label: { NavRow(symbol: "stethoscope", title: "진단 기록 보기") }
+            }
+            .buttonStyle(.plain)
+            .homeCard()
+        }
+    }
+}
+
+private struct SettingsPage<Content: View>: View {
+    let title: String
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: UI.edge, content: content)
+                .padding(UI.edge)
+                .frame(maxWidth: 640)
+                .frame(maxWidth: .infinity)
+        }
+        .background(Color(.systemGroupedBackground))
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+struct SettingsButton: ViewModifier {
+    let phone: Bool
+    let pip: PipKeeper?
+    let onboarding: () -> Void
+    @State private var open = false
+
+    func body(content: Content) -> some View {
+        content
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button { open = true } label: { Image(systemName: "gearshape") }.accessibilityLabel("설정")
+                }
+            }
+            .pushes($open) { SettingsView(phone: phone, pip: pip, onboarding: onboarding) }
+    }
+}

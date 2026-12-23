@@ -703,7 +703,6 @@ struct AppleMusicMark: View {
 
 struct MusicCard: View {
     @ObservedObject var music = LaptopMusic.shared
-    @ObservedObject var speaker = Speaker.shared
     var enabled = true
     @State private var showPlayer = false
     @State private var showMusic = false
@@ -742,19 +741,6 @@ struct MusicCard: View {
                 NowPlayingRow(art: UI.icon, card: true) { musicWithPlayer = true; showMusic = true }.cardRow()
             } else {
                 emptyRow.cardRow()
-            }
-            if hasTrack && !speaker.on && !speaker.sending && !speaker.cutting {
-                CardDivider()
-                Button { withAnimation(UI.move) { speaker.set(true) } } label: {
-                    HStack(spacing: UI.gap) {
-                        RowIcon(symbol: "hifispeaker")
-                        Text("이 \(Speaker.deviceName)에서도 듣기").font(.body)
-                    }
-                    .cardRow()
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityHint("소리 카드의 「노트북 소리 듣기」를 켜요")
             }
             if !music.note.isEmpty {
                 Text(music.note).font(.subheadline).foregroundStyle(.secondary).cardRow(afterTitle: true)

@@ -3,7 +3,6 @@ import UniformTypeIdentifiers
 
 struct ContentView: View {
     @EnvironmentObject var link: Link
-    @EnvironmentObject var log: EventLog
     @ObservedObject var pip = PipKeeper.shared
     @Environment(\.openURL) private var openURL
     @AppStorage("onboarded") private var onboarded = false
@@ -26,17 +25,10 @@ struct ContentView: View {
                         SendTiles(picking: $picking, link: link)
                             .transition(.move(edge: .top).combined(with: .opacity))
                     }
-                    if let p = link.bleProgress { TransferRow(text: p.text, value: p.value) }
-                    if let t = AppExpiry.notice { NoticeRow(symbol: "exclamationmark.triangle.fill", text: t) }
-                    if link.connected, pip.supported, !pip.active, pip.wanted || !PipKeeper.offByDefault {
-                        NoticeRow(symbol: "pip", text: "뒤에서 켜 두기가 꺼져 있어 앱을 닫으면 클립보드가 멈춰요",
-                                  actionTitle: "켜기") { pip.start() }
-                    }
+                    HomeNotices(link: link, pip: pip)
                     actions
                     MusicCard(enabled: link.connected && !link.wifi.isBad)
                     SoundCard()
-                    ActivityCard()
-                    HelpLinks(phone: false, pip: pip) { showOnboarding = true }
                 }
                 .padding(UI.edge)
                 .frame(maxWidth: 640)
@@ -45,6 +37,7 @@ struct ContentView: View {
             .background(Color(.systemGroupedBackground))
             .navigationTitle("PadLink")
             .navigationBarTitleDisplayMode(.inline)
+            .modifier(SettingsButton(phone: false, pip: pip) { showOnboarding = true })
         }
         .background { PipStage(pip: pip, size: CGSize(width: 120, height: 90)) }
         .sheet(isPresented: $showOnboarding, onDismiss: { onboarded = true; Permissions.shared.run() }) {
@@ -144,7 +137,8 @@ struct ContentView: View {
         let l = look
         return StatusHeader(symbol: l.symbol, color: l.color, title: l.title, detail: l.detail, spinner: l.spinner,
                             actionTitle: l.action, action: statusAction,
-                            titleTrailing: link.phase == .connected ? (link.deviceName.isEmpty ? "노트북" : link.deviceName) : "")
+                            titleTrailing: link.phase == .connected ? (link.deviceName.isEmpty ? "노트북" : link.deviceName) : "",
+                            expanded: link.connected ? showSend : nil)
     }
 
     private var paths: String { "키보드·마우스, " + (link.wifi == .ok ? "Wi-Fi" : "Wi-Fi 확인 중") }
@@ -169,7 +163,7 @@ struct ContentView: View {
 struct DiagnosticsView: View {
     @EnvironmentObject var log: EventLog
 
-    private var version: String {
+    static var version: String {
         let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
         let b = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"
         return "\(v) (\(b))"
@@ -193,12 +187,8 @@ struct DiagnosticsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
-                ShareTextButton(text: "PadLink \(version)\n" + log.lines.joined(separator: "\n"))
+                ShareTextButton(text: "PadLink \(Self.version)\n" + log.lines.joined(separator: "\n"))
             }
-        }
-        .safeAreaInset(edge: .bottom) {
-            Text("버전 \(version)").font(.caption).foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity).padding(.vertical, 6).background(.bar)
         }
     }
 }

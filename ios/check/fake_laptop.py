@@ -14,12 +14,13 @@ def row(k, id, name, vol, mute=False, canMute=True, enabled=True, note="", on=No
     return dict(k=k, id=id, name=name, vol=vol, mute=mute, canMute=canMute, enabled=enabled, note=note, on=on, canSwitch=canSwitch, busy=busy)
 
 
-def fresh():
+def fresh(air=True):
+    """폰이 AirPlay로 보내는 동안(air)은 맨 위가 그 폰이고 기기 줄에는 없다. 평소에는 「모두」(노트북 SoundHub.TopRow·Devices, 12-23)"""
     return [
-        row("master", "", "마스터 (iPhone 13 Pro)", 80),
+        row("air", "", "iPhone 13 Pro", 80, note="AirPlay") if air else row("master", "", "모두", 56),
         row("laptop", "", "Laptop 14 (스피커)", 95),
         row("dev", "iPad A", "iPad Pro (BT SPEAKER III)", 35, on=True, canSwitch=True, busy=False),
-        row("dev", "iPhone B", "iPhone 13 Pro", 0, canMute=False, enabled=False, note="AirPlay로 보내는 중", on=False, canSwitch=False, busy=False),
+        *([] if air else [row("dev", "iPhone B", "iPhone 13 Pro", 0, canMute=False, enabled=False, note="꺼짐", on=False, canSwitch=True, busy=False)]),
         row("dev", "iPhone C", "iPhone SE", 0, canMute=False, enabled=False, note="꺼짐", on=False, canSwitch=True, busy=False),
         row("app", "music", "Apple Music", 100),
         row("app", "browser", "Browser (lite)", 100),
@@ -29,6 +30,8 @@ def fresh():
 rows = fresh()
 music = dict(state="playing", base=42.0, at=time.time())
 counts = {}
+links = []  # 붙어 있는 LINK들(노트북이 먼저 말을 걸 때)
+files = {}  # 보낸다고 알린 파일: 번호 → (바이트, 걸릴 초)
 
 
 def save():
@@ -132,6 +135,13 @@ class Client(socketserver.StreamRequestHandler):
             self.ok(("1 소리 출력에서 「LAPTOP-ABC1234」를 고르세요" if rest[0] == "1" else "1 보내기를 끝냈어요").encode())
         elif cmd == "SENDVOL":
             self.ok(b"1")
+        elif cmd == "GETF":
+            size, sec = files.get(int(rest[0]), (0, 0))
+            if not sec: self.wfile.write(b"NO\n"); return
+            self.wfile.write(f"OK {size}\n".encode())
+            for i in range(steps := int(sec * 10)):
+                self.wfile.write(b"\0" * (size * (i + 1) // steps - size * i // steps))
+                time.sleep(0.1)
         elif cmd == "LINK":
             self.link()
         elif cmd == "LISTEN":
@@ -143,6 +153,7 @@ class Client(socketserver.StreamRequestHandler):
         self.wfile.write(b"OK\n")
         self.frame(1, b'{"app":"PadLink"}')
         log("LINK 붙음")
+        links.append(self)
         end = threading.Event()
 
         def beat():
@@ -156,6 +167,7 @@ class Client(socketserver.StreamRequestHandler):
                 if h[0] == 3: log("앱 기록 " + body.decode("utf-8", "replace")[:200])  # PIP 켜짐·실패, 소리 쉼처럼 앱이 노트북에 알리는 것
         finally:
             end.set()
+            links.remove(self)
 
     def listen(self):
         self.wfile.write(b"OK\n")
@@ -214,6 +226,15 @@ def order(line):
             r = find(a[1], "" if a[2] == "-" else a[2])
             r["vol"] = int(a[3])
             save()
+    elif a[0] == "air":
+        with lock:
+            rows = fresh(air=False)
+            save()
+    elif a[0] == "file":
+        id = len(files) + 1
+        files[id] = (int(a[1]), float(a[2]))
+        for c in list(links):
+            c.frame(6, json.dumps(dict(id=id, name=" ".join(a[3:]), size=int(a[1])), ensure_ascii=False).encode())
     elif a[0] == "reset":
         with lock:
             rows = fresh()

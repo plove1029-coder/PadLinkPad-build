@@ -8,6 +8,7 @@ final class ScreenReceiver: ObservableObject {
     @Published var playing = false
     @Published private(set) var running = false
     @Published private(set) var laptopModeChanges = 0
+    @Published private(set) var closedByLaptop = false
     let layer = AVSampleBufferDisplayLayer()
     let cursorLayer = CALayer()
     private let audio = ScreenAudio()
@@ -243,6 +244,7 @@ final class ScreenReceiver: ObservableObject {
                 let t = String(decoding: body, as: UTF8.self)
                 if t.hasPrefix("H "), let ms = Int(t.dropFirst(2)) { audio.setHubSync(ms) }
                 else if let ms = Int(t) { audio.syncFloorMs = ms }
+            case 11: laptopOff()
             default: break
             }
             off += 5 + len
@@ -258,6 +260,15 @@ final class ScreenReceiver: ObservableObject {
             Self.mirror = m
             self.laptopModeChanges += 1
             self.stop(); self.start()
+        }
+    }
+
+    private func laptopOff() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.wantRunning else { return }
+            event("확장 화면: 노트북에서 끔")
+            self.stop()
+            self.closedByLaptop = true
         }
     }
 
@@ -708,10 +719,11 @@ struct ScreenView: View {
         }
         .onChange(of: phase) { p in
             if p == .background { rx.stop() }
-            if p == .active, !rx.running { rx.start() }
+            if p == .active, !rx.running, !rx.closedByLaptop { rx.start() }
         }
         .onChange(of: rx.playing) { on in if on { showBarNow() } }
         .onChange(of: rx.laptopModeChanges) { _ in mirror = ScreenReceiver.mirror }
+        .onChange(of: rx.closedByLaptop) { off in if off { dismiss() } }
         .onChange(of: showInfo) { open in if !open { hideBarSoon() } }
     }
 
