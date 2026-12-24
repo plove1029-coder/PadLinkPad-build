@@ -89,7 +89,7 @@ struct ContentView: View {
                                   detail: "", spinner: true, action: nil)
             }
             return StatusLook(symbol: bad ? "exclamationmark.circle.fill" : "checkmark.circle.fill", color: bad ? .orange : .green,
-                              title: !link.hidOk ? "키보드·마우스 연결 안 됨" : wifiBad ? "연결됨 · 글만 오가요" : "노트북과 연결됨",
+                              title: !link.hidOk ? "키보드·마우스 연결 안 됨" : wifiBad ? "블루투스로만 연결됨" : "노트북과 연결됨",
                               detail: bad ? detail : paths, spinner: false, action: wifiBad ? "Wi-Fi 다시 확인" : nil)
         case .searching:
             return StatusLook(symbol: "antenna.radiowaves.left.and.right", color: .gray, title: "노트북 찾는 중",
@@ -98,8 +98,8 @@ struct ContentView: View {
             return StatusLook(symbol: "antenna.radiowaves.left.and.right", color: .gray, title: "연결하는 중",
                               detail: "잠시만 기다려 주세요", spinner: true, action: nil)
         case .noService:
-            return StatusLook(symbol: "laptopcomputer.slash", color: .orange, title: "노트북 PadLink가 꺼져 있는 것 같아요",
-                              detail: "노트북 트레이에서 PadLink를 켜면 저절로 이어져요", spinner: false, action: "다시 찾기")
+            return StatusLook(symbol: "laptopcomputer.slash", color: .orange, title: "노트북의 PadLink가 꺼져 있는 것 같아요",
+                              detail: "노트북 시작 메뉴에서 PadLink를 실행하면 자동으로 연결돼요", spinner: false, action: "다시 찾기")
         case .btOff:
             return StatusLook(symbol: "exclamationmark.triangle.fill", color: .orange, title: "블루투스가 꺼져 있어요",
                               detail: "설정에서 블루투스를 켜 주세요", spinner: false, action: "설정 열기")
@@ -110,7 +110,7 @@ struct ContentView: View {
             return StatusLook(symbol: "hourglass", color: .gray, title: "시작하는 중", detail: "", spinner: true, action: nil)
         case .needsPairing:
             return StatusLook(symbol: "lock.trianglebadge.exclamationmark", color: .orange, title: "노트북과 페어링이 필요해요",
-                              detail: "「다시 연결」을 누르면 숫자가 떠요. 노트북 「장치 추가」 알림을 바로 누르고, 양쪽 숫자가 같으면 승인하세요",
+                              detail: "「다시 연결」을 누른 뒤 노트북에 뜨는 「장치 추가」 알림을 클릭하고, 두 기기의 숫자가 같으면 허용해 주세요",
                               spinner: false, action: "다시 연결")
         case .otherLaptop:
             return StatusLook(symbol: "exclamationmark.triangle.fill", color: .orange, title: "전에 쓰던 노트북과 달라요",
@@ -139,23 +139,23 @@ struct ContentView: View {
                             expanded: link.connected ? showSend : nil)
     }
 
-    private var paths: String { "키보드·마우스, " + (link.wifi == .ok ? "Wi-Fi" : "Wi-Fi 확인 중") }
+    private var paths: String { "블루투스 · " + (link.wifi == .ok ? "Wi-Fi" : "Wi-Fi 확인 중") }
 
     private var wifiAdvice: String {
         switch link.wifi {
         case .blocked: return "LocalDevVPN을 끄거나 설정 › PadLink › 로컬 네트워크를 켜 주세요"
-        case .routerBlocked: return "공유기가 기기끼리 막고 있어요 · 사진·파일·확장 화면은 공유기를 껐다 켜거나 아이폰 핫스팟에서"
-        case .otherNetwork: return "노트북과 다른 Wi-Fi예요 · 사진·파일·확장 화면은 같은 Wi-Fi나 아이폰 핫스팟에서"
-        case .noWifi: return "Wi-Fi가 꺼져 있어요 · 사진·파일·확장 화면은 같은 Wi-Fi에서 돼요"
-        case .wrongLaptop: return "노트북이 맞는지 확인하지 못해 붙지 않았어요 · 다른 Wi-Fi나 아이폰 핫스팟에서 써 주세요"
-        case .tlsFailed: return "노트북에는 닿는데 암호화 연결이 안 돼요 · 노트북에서 PadLink를 다시 켜 주세요"
-        default: return "사진·파일·확장 화면은 노트북과 같은 Wi-Fi에서 돼요"
+        case .routerBlocked: return "공유기가 기기 간 연결을 막고 있어요. 공유기를 다시 시작하거나 iPhone 개인용 핫스팟을 사용해 주세요"
+        case .otherNetwork: return "노트북과 다른 Wi-Fi에 연결되어 있어요. 사진·파일·확장 화면을 쓰려면 같은 Wi-Fi에 연결해 주세요"
+        case .noWifi: return "Wi-Fi가 꺼져 있어요. 사진·파일·확장 화면을 쓰려면 노트북과 같은 Wi-Fi에 연결해 주세요"
+        case .wrongLaptop: return "내 노트북인지 확인할 수 없어 연결하지 않았어요. 다른 Wi-Fi나 iPhone 개인용 핫스팟에 연결해 주세요"
+        case .tlsFailed: return "노트북에 안전하게 연결할 수 없어요. 노트북에서 PadLink를 다시 실행해 주세요"
+        default: return "사진·파일·확장 화면을 쓰려면 노트북과 같은 Wi-Fi에 연결해 주세요"
         }
     }
 
 
     private var actions: some View {
-        ActionTile(title: "노트북 확장 화면", symbol: "display", prominent: true) { screen = true }
+        ActionTile(title: "확장 화면", symbol: "display", prominent: true) { screen = true }
             .disabled(!link.connected)
     }
 }

@@ -125,12 +125,12 @@ struct MixerView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: UI.edge) {
                 if mixer.failed {
-                    NoticeRow(symbol: "exclamationmark.triangle.fill", text: "노트북에 닿지 않아요", actionTitle: "다시", busy: mixer.retrying) { mixer.retry() }
+                    NoticeRow(symbol: "exclamationmark.triangle.fill", text: "노트북에 연결할 수 없어요", actionTitle: "다시 시도", busy: mixer.retrying) { mixer.retry() }
                 }
                 if !mixer.loaded && !mixer.failed {
                     HStack(spacing: UI.gap) {
                         RowIcon(symbol: "", busy: true)
-                        Text("노트북에 묻는 중이에요").font(.body)
+                        Text("불러오는 중이에요").font(.body)
                     }
                     .cardRow()
                     .homeCard()
@@ -167,7 +167,7 @@ struct MixerView: View {
     private func row(_ r: MixRow) -> some View {
         VStack(alignment: .leading, spacing: UI.line) {
             HStack(spacing: 8) {
-                Text(r.name).font(.body)
+                Text(appleName(r.name)).font(.body)
                     .accessibilityHidden(true)
                 Spacer(minLength: 0)
                 if !r.note.isEmpty && r.note != "꺼짐" {
@@ -188,8 +188,8 @@ struct MixerView: View {
                     .buttonStyle(.plain)
                     .padding(.vertical, -14)
                     .disabled(!r.canMute)
-                    .accessibilityLabel("\(r.name) \(r.mute ? "음소거 풀기" : "음소거")")
-                    VolumeSlider(name: r.name, value: r.vol, enabled: r.enabled, muted: r.mute, note: r.note,
+                    .accessibilityLabel("\(appleName(r.name)) \(r.mute ? "음소거 해제" : "음소거")")
+                    VolumeSlider(name: appleName(r.name), value: r.vol, enabled: r.enabled, muted: r.mute, note: r.note,
                                  change: { mixer.set(r, $0) }, editing: { mixer.editing(r, $0) })
                 }
             }
@@ -203,7 +203,7 @@ struct MixerView: View {
             EndButton(action: { mixer.switchSpeaker(r, !on) }) {
                 Text(on ? "ON" : "OFF").font(.subheadline.weight(.semibold))
             }
-            .accessibilityLabel("\(r.name) 스피커로 쓰기")
+            .accessibilityLabel("\(appleName(r.name)), 스피커로 사용")
             .accessibilityValue(on ? "켬" : "끔")
         }
     }

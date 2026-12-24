@@ -49,7 +49,7 @@ final class SendBox: ObservableObject {
             let bt = await BackgroundTime("공유받은 파일 담기")
             _ = await keep(url, name: name, onFail: { e in
                 let full = (e as? CocoaError)?.code == .fileWriteOutOfSpace
-                activity(full ? "저장 공간이 모자라 파일을 못 담았어요(\(name))" : "파일을 읽지 못했어요(\(name)) — 다시 공유해 주세요", error: true)
+                activity(full ? "저장 공간이 부족해 파일을 보낼 수 없어요" : "\(name) 파일을 읽을 수 없어요. 다시 공유해 주세요", error: true)
             })
             if access { url.stopAccessingSecurityScopedResource() }
             await bt.end()
@@ -190,10 +190,10 @@ final class SendBox: ObservableObject {
         let why = error.localizedDescription
         if why != lastWhy { event("공유받은 파일 보내기 실패(\(i.name)): \(why)"); lastWhy = why }
         func drop(_ why: String) -> (stop: Bool, lost: String?) { failed[i.id] = why; remove(i); return (false, why) }
-        if case LanError.refused = error { return drop("노트북이 파일을 받지 않았어요(\(i.name)) — 노트북에 남은 자리를 확인해 주세요") }
+        if case LanError.refused = error { return drop("노트북 저장 공간이 부족해 파일을 보내지 못했어요") }
         if let e = error as? CocoaError {
             if e.code == .fileReadNoPermission { return (true, nil) }
-            return drop("파일을 읽지 못했어요(\(i.name)) — 다시 공유해 주세요")
+            return drop("\(i.name) 파일을 읽을 수 없어요. 다시 공유해 주세요")
         }
         var midway = !(error is LanError)
         if case LanError.closed = error { midway = true }
@@ -212,7 +212,7 @@ final class SendBox: ObservableObject {
         run = nil
         KeepAwake.set("파일 보내기", false)
         let n = sentNames.count, what = n == 1 ? sentNames[0] : "파일 \(n)개"
-        if n > 0 { activity(n == 1 ? "파일 보냄: \(what)" : "\(what) 보냄") }
+        if n > 0 { activity(n == 1 ? "\(what) 파일을 보냈어요" : "\(what)를 보냈어요") }
         errors.forEach { activity($0, error: true) }
         if items.isEmpty, n > 0 {
             setTransfer(Link.Transfer(text: "\(what) 보냄", left: "", value: 1, sending: true, done: true))

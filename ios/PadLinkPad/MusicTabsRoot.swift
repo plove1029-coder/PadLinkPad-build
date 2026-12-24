@@ -535,7 +535,7 @@ private struct MusicAccessoryBar: View {
                 .overlay(Image(systemName: "music.note").foregroundStyle(.secondary))
                 .frame(width: art, height: art)
                 .accessibilityHidden(true)
-            Text("재생 중 아님").font(.subheadline).foregroundStyle(.secondary)
+            Text("재생 중이 아님").font(.subheadline).foregroundStyle(.secondary)
             Spacer(minLength: 0)
         }
     }
@@ -580,7 +580,7 @@ private struct MusicAccessoryBar: View {
                     .onTapGesture { open(nil) }
                     .accessibilityElement(children: .combine)
                     .accessibilityAddTraits(.isButton)
-                    .accessibilityHint("크게 열어요")
+                    .accessibilityHint("플레이어를 열어요")
                 } else {
                     idleRow(art: 36)
                 }
@@ -612,7 +612,7 @@ private struct MusicAccessoryBar: View {
                 .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 1) {
                     if !hasTrack {
-                        Text("재생 중 아님").font(Self.appFont(.subheadline, .semibold)).foregroundStyle(.secondary).lineLimit(1)
+                        Text("재생 중이 아님").font(Self.appFont(.subheadline, .semibold)).foregroundStyle(.secondary).lineLimit(1)
                     } else if music.loadingPlay {
                         Text("로드 중…").font(Self.appFont(.subheadline, .semibold)).lineLimit(1)
                     } else {
@@ -627,7 +627,7 @@ private struct MusicAccessoryBar: View {
             .onTapGesture { open(nil) }
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.isButton)
-            .accessibilityHint("크게 열어요")
+            .accessibilityHint("플레이어를 열어요")
             Button { music.key("toggle") } label: {
                 Image(systemName: playing ? "pause.fill" : "play.fill").font(.title3)
                     .frame(width: 36, height: 36).contentShape(Rectangle())
@@ -730,7 +730,7 @@ struct MusicHomeTab: View {
         defer { loading = false }
         do {
             var p = try await store.loadHome(fresh: fresh)
-            if !p.ok { problem = p.note ?? "노트북 Apple Music 홈을 못 읽었어요"; return }
+            if !p.ok { problem = p.note ?? "노트북 Apple Music 홈을 불러올 수 없어요"; return }
             var tries = 0
             while p.pending == true, tries < 10 {
                 tries += 1
@@ -739,7 +739,7 @@ struct MusicHomeTab: View {
             }
         } catch is CancellationError {
         } catch {
-            if store.home == nil { problem = "노트북에 닿지 않아요. 같은 Wi-Fi인지 봐 주세요" }
+            if store.home == nil { problem = "노트북에 연결할 수 없어요. 같은 Wi-Fi인지 확인해 주세요" }
         }
     }
 }
@@ -1470,9 +1470,9 @@ struct MusicCategoryGrid: View {
         problem = ""
         do {
             let p = try await MusicWebStore.shared.page("/kr/search")
-            if p.ok { items = p.sections?.first { $0.k == "brick" }?.items ?? [] } else { problem = p.note ?? "카테고리를 못 받았어요" }
+            if p.ok { items = p.sections?.first { $0.k == "brick" }?.items ?? [] } else { problem = p.note ?? "카테고리를 불러올 수 없어요" }
         } catch {
-            problem = "노트북에 닿지 않아요"
+            problem = "노트북에 연결할 수 없어요"
         }
     }
 }
@@ -1582,9 +1582,9 @@ struct MusicWebPage: View {
         defer { loading = false }
         do {
             let p = try await MusicWebStore.shared.page(url, fresh: fresh)
-            if p.ok { page = p } else { problem = p.note ?? "못 열었어요" }
+            if p.ok { page = p } else { problem = p.note ?? "열 수 없어요" }
         } catch {
-            problem = "노트북에 닿지 않아요. 같은 Wi-Fi인지 봐 주세요"
+            problem = "노트북에 연결할 수 없어요. 같은 Wi-Fi인지 확인해 주세요"
         }
     }
 }

@@ -258,12 +258,13 @@ final class Speaker: ObservableObject {
                     try await LanClient.shared.stream("LISTEN 1 \(name) \(Self.model)", noDelay: true, onOpen: { send in
                         DispatchQueue.main.async { self.opened(send) }
                     }) { self.feed($0) }
-                    await self.show("노트북이 소리 보내기를 끝냈어요", "")
+                    await self.show("노트북에 다시 연결하는 중이에요", "")
                     wait = 1
                 } catch is CancellationError {
                     return
                 } catch {
-                    await self.show("노트북에 닿지 않아 다시 시도해요", error.localizedDescription)
+                    log("스피커로 쓰기: 노트북 연결 실패, 다시 시도: \(error.localizedDescription)")
+                    await self.show("노트북에 다시 연결하는 중이에요", "")
                 }
                 await MainActor.run { self.closed() }
                 if Task.isCancelled { return }
@@ -494,19 +495,19 @@ struct SoundCard: View {
     private var look: Look {
         if !speaker.linked {
             return Look(symbol: "antenna.radiowaves.left.and.right", color: .gray, title: speaker.status,
-                        detail: "노트북 PadLink와 같은 Wi-Fi에 있어야 해요", spinner: true)
+                        detail: "노트북과 같은 Wi-Fi에 있어야 해요", spinner: true)
         }
         if speaker.muted {
-            return Look(symbol: "speaker.slash.fill", color: .orange, title: "음소거했어요",
-                        detail: "볼륨 믹서에서 풀 수 있어요", spinner: false)
+            return Look(symbol: "speaker.slash.fill", color: .orange, title: "음소거됨",
+                        detail: "볼륨 믹서에서 해제할 수 있어요", spinner: false)
         }
         if !speaker.playing {
-            return Look(symbol: "speaker.slash.fill", color: .gray, title: "노트북 소리를 기다리는 중",
+            return Look(symbol: "speaker.slash.fill", color: .gray, title: "노트북에서 재생 중인 소리가 없어요",
                         detail: "", spinner: false)
         }
         if speaker.targetMs > 0 && abs(speaker.heardMs - speaker.targetMs) > 25 {
-            return Look(symbol: "clock.arrow.2.circlepath", color: .orange, title: "맞추는 중",
-                        detail: "\(speaker.heardMs) → \(speaker.targetMs)ms · 맞춰진 뒤에 들어 보세요", spinner: true)
+            return Look(symbol: "clock.arrow.2.circlepath", color: .orange, title: "소리를 동기화하는 중이에요",
+                        detail: "", spinner: true)
         }
         return Look(symbol: "checkmark.circle.fill", color: .green, title: "\(output)에서 재생 중",
                     detail: "", spinner: false)
@@ -534,9 +535,9 @@ struct SoundCard: View {
             SectionTitle(text: "소리").cardRow()
             HStack(spacing: UI.gap) {
                 RowIcon(symbol: "laptopcomputer", busy: speaker.cutting)
-                Text("노트북 소리 듣기").font(.body).accessibilityHidden(true)
+                Text("스피커로 사용").font(.body).accessibilityHidden(true)
                 Spacer(minLength: 8)
-                RowSwitch(title: "노트북 소리 듣기", isOn: Binding(get: { speaker.on || speaker.cutting }, set: { v in
+                RowSwitch(title: "스피커로 사용", isOn: Binding(get: { speaker.on || speaker.cutting }, set: { v in
                     withAnimation(UI.move) { speaker.clearSendNote(); speaker.set(v) }
                 }))
                 .disabled(speaker.cutting)
@@ -553,7 +554,7 @@ struct SoundCard: View {
             CardDivider()
             NavigationLink { MixerView() } label: { NavRow(symbol: "slider.horizontal.3", title: "볼륨 믹서") }
                 .buttonStyle(.plain)
-                .accessibilityHint("노트북·기기·앱 소리 크기를 한 화면에서 바꿔요")
+                .accessibilityHint("노트북·기기·앱 볼륨을 한 화면에서 바꿔요")
         }
         .homeCard()
     }
@@ -568,7 +569,7 @@ struct SoundCard: View {
             }
             .accessibilityElement(children: .combine)
             Spacer(minLength: 8)
-            InfoButton(name: "기기 조정") { showAdjust = true }
+            InfoButton(name: "오디오 동기화") { showAdjust = true }
         }
         .cardRow(afterTitle: true)
         .sheet(isPresented: $showAdjust) { adjustSheet }
@@ -578,11 +579,11 @@ struct SoundCard: View {
         let sheet = NavStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: UI.edge) {
-                    Text("소리가 노트북·다른 기기와 안 맞으면 여기서 직접 맞출 수 있어요. 들어 보면서 5ms씩 옮겨 보세요.")
+                    Text("다른 기기와 소리가 어긋나면 들으면서 5ms씩 조절해 보세요.")
                         .font(.subheadline).foregroundStyle(.secondary)
-                    trimRow("\(output) 맞추기", "늦게 들리면 +, 이르면 −", $speaker.deviceTrim, -300...300)
+                    trimRow("\(output) 지연 조절", "늦게 들리면 +, 빨리 들리면 −", $speaker.deviceTrim, -300...300)
                     Divider()
-                    trimRow("노트북 스피커 맞추기", "노트북이 늦게 들리면 −, 이르면 +", $laptopTrim, -100...100)
+                    trimRow("노트북 지연 조절", "늦게 들리면 −, 빨리 들리면 +", $laptopTrim, -100...100)
                     if !speaker.detail.isEmpty {
                         Text(speaker.detail).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -590,7 +591,7 @@ struct SoundCard: View {
                 }
                 .padding(UI.edge)
             }
-            .navigationTitle("기기 조정")
+            .navigationTitle("오디오 동기화")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("완료") { showAdjust = false } }

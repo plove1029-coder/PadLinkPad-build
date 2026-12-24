@@ -3,7 +3,7 @@ import AVFoundation
 import CoreMedia
 
 final class ScreenReceiver: ObservableObject {
-    @Published var status = "노트북에서 PadLink가 켜져 있고 같은 Wi-Fi에 있어야 해요"
+    @Published var status = "노트북에서 PadLink가 켜져 있는지, 같은 Wi-Fi인지 확인해 주세요"
     @Published private(set) var report: LinkReport?
     @Published var playing = false
     @Published private(set) var running = false
@@ -90,7 +90,7 @@ final class ScreenReceiver: ObservableObject {
         reset()
         feedLock.unlock()
         running = true
-        status = retries > 0 ? "다시 연결하는 중 (\(retries)/\(Self.maxRetries))" : "노트북에서 PadLink가 켜져 있고 같은 Wi-Fi에 있어야 해요"
+        status = retries > 0 ? "다시 연결하는 중 (\(retries)/\(Self.maxRetries))" : "노트북에서 PadLink가 켜져 있는지, 같은 Wi-Fi인지 확인해 주세요"
         event("확장 화면 시작 요청(\(w)x\(h))")
         task = Task { [weak self] in
             do {
@@ -101,7 +101,8 @@ final class ScreenReceiver: ObservableObject {
             } catch is CancellationError {
                 await self?.ended(gen, nil)
             } catch {
-                await self?.ended(gen, "못 받음: \(error.localizedDescription)")
+                log("확장 화면 못 받음: \(error.localizedDescription)")
+                await self?.ended(gen, "확장 화면에 연결할 수 없어요. 다시 시도해 주세요")
             }
         }
     }
@@ -764,7 +765,7 @@ private struct ControlBar: View {
             }
             .pickerStyle(.segmented)
             .frame(width: 148)
-            .accessibilityHint("확장은 아이패드를 두 번째 화면으로, 복제는 노트북 화면을 그대로 보여 줘요")
+            .accessibilityHint("확장은 iPad를 두 번째 화면으로, 복제는 노트북 화면을 그대로 보여 줘요")
             BarButton(symbol: sound ? "speaker.wave.2.fill" : "speaker.slash.fill",
                       label: sound ? "소리 끄기" : "소리 켜기", active: sound) {
                 sound.toggle(); changeSound(sound)
@@ -874,7 +875,7 @@ private struct ConnectCard: View {
                     .symbolRenderingMode(.hierarchical)
             }
             VStack(spacing: 6) {
-                Text(running ? (mirror ? "노트북 화면을 가져오는 중" : "확장 화면을 연결하는 중") : "연결이 끊겼어요")
+                Text(running ? (mirror ? "노트북 화면을 불러오는 중이에요" : "확장 화면에 연결하는 중이에요") : "연결이 끊겼어요")
                     .font(.title3.weight(.semibold))
                 Text(detail)
                     .font(.subheadline)
@@ -913,18 +914,18 @@ private struct InfoPanel: View {
         Form {
             if mirror && sound {
                 Section {
-                    Toggle("동시 재생", isOn: Binding(get: { instant }, set: { instant = $0; ScreenAudio.instant = $0 }))
+                    Toggle("노트북과 동시에 재생", isOn: Binding(get: { instant }, set: { instant = $0; ScreenAudio.instant = $0 }))
                     if instant {
                         Stepper(value: Binding(get: { trim }, set: { trim = $0; ScreenAudio.trimMs = $0 }), in: -60...60, step: 5) {
-                            Labeled("노트북 맞추기") {
+                            Labeled("노트북 지연 조절") {
                                 Text("\(trim > 0 ? "+" : "")\(trim) ms").monospacedDigit().foregroundStyle(.secondary)
                             }
                         }
                     }
                 } header: {
-                    Text("소리 맞추기")
+                    Text("오디오 동기화")
                 } footer: {
-                    Text("노트북과 아이패드 소리가 같은 때 나게 해요. 아이패드는 소리를 바로 내고, 노트북은 아이패드에 맞춰 조금 늦게 내요(노트북에 VB-Cable 필요). 노트북 소리가 늦게 들리면 「노트북 맞추기」를 −로, 빠르면 +로.")
+                    Text("노트북과 iPad에서 소리가 동시에 나요. 노트북 소리가 늦게 들리면 −, 빨리 들리면 +로 조절하세요. (노트북에 VB-Cable 필요)")
                 }
             }
             Section("화면") {
@@ -934,8 +935,8 @@ private struct InfoPanel: View {
                     row("프레임", String(format: "%.0f fps", r.fps))
                     row("데이터", String(format: "%.1f Mbps", r.mbps))
                     row("전송 지연", ms(r.netMid) + (r.netMax.map { String(format: " (최대 %.0f ms)", $0) } ?? ""))
-                    row("왕복", ms(r.rtt))
-                    row("재생 여유", String(format: "%.0f ms", r.delay))
+                    row("응답 시간", ms(r.rtt))
+                    row("버퍼 여유", String(format: "%.0f ms", r.delay))
                 }
             }
             Section("소리") {
@@ -943,19 +944,19 @@ private struct InfoPanel: View {
                     row("상태", "꺼짐")
                 } else if let a = report?.audio {
                     row("압축", a.codec)
-                    row("입 맞추기", a.hearing ? "소리 나는 중 · 영상이 소리에 맞춤" : "조용함 · 영상 바로 냄")
+                    row("영상·소리 동기화", a.hearing ? "소리에 맞춤" : "소리 없음")
                     row("출력", a.output)
                     row("출력 지연", String(format: "%.0f ms", a.latency))
                     row("소리 지연", String(format: "%.0f ms", a.delay))
-                    row("쌓인 길이", String(format: "%.0f ms", a.queued))
-                    row("맞추는 속도", String(format: "%+.1f %%", a.rate))
-                    row("버림 · 기다림", "\(a.drops) · \(a.fills)")
+                    row("버퍼", String(format: "%.0f ms", a.queued))
+                    row("속도 보정", String(format: "%+.1f %%", a.rate))
+                    row("건너뜀 · 끊김 횟수", "\(a.drops) · \(a.fills)")
                 } else {
                     row("상태", "소리 없음")
                 }
             }
             if report == nil {
-                Section { Text("5초마다 새로 재요. 잠시 기다려 주세요.").font(.footnote).foregroundStyle(.secondary) }
+                Section { Text("측정하는 중이에요. 5초마다 새로 고쳐요").font(.footnote).foregroundStyle(.secondary) }
             }
         }
         .groupedForm()

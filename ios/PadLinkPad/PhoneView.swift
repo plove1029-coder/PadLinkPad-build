@@ -35,7 +35,7 @@ struct PhoneView: View {
                     HomeNotices(link: link, pip: pip)
                     if laptop {
                         if link.connected, !link.classicOk {
-                            NoticeRow(symbol: "link", text: "마우스 쓸 때 AssistiveTouch가 저절로 안 켜져요",
+                            NoticeRow(symbol: "link", text: "마우스를 연결해도 AssistiveTouch가 자동으로 켜지지 않아요",
                                       actionTitle: "다시 연결", busy: link.classicRetrying) { link.retryClassic() }
                         }
                         MusicCard(enabled: link.connected && link.wifi == .ok)
@@ -85,13 +85,13 @@ struct PhoneView: View {
         } else if let stop = link.wifiStop, !link.connected {
             let other = stop == .wrongLaptop
             StatusHeader(symbol: "exclamationmark.triangle.fill", color: .orange,
-                         title: other ? "노트북이 맞는지 확인하지 못했어요" : "암호화 연결이 안 돼요",
-                         detail: other ? "저장해 둔 노트북과 달라서 붙지 않았어요. 노트북 트레이 PadLink 왼쪽 클릭 › 「아이폰 › 연결 QR…」을 다시 찍어 주세요"
-                                       : "노트북에는 닿았어요. 노트북에서 PadLink를 다시 켜 주세요",
+                         title: other ? "내 노트북인지 확인할 수 없어요" : "노트북에 안전하게 연결할 수 없어요",
+                         detail: other ? "저장해 둔 노트북과 달라서 연결하지 않았어요. 노트북 작업 표시줄의 PadLink 아이콘을 클릭하고 「iPhone › QR 코드…」를 열어 다시 스캔해 주세요"
+                                       : "노트북에서 PadLink를 다시 실행해 주세요",
                          actionTitle: "다시 연결") { link.reconnect() }
         } else if link.infoOld, qrHint, !link.connected {
-            StatusHeader(symbol: "qrcode.viewfinder", color: .orange, title: "노트북 QR을 다시 찍어 주세요",
-                         detail: "노트북의 연결 정보가 바뀌었어요. 노트북 트레이 PadLink 왼쪽 클릭 › 「아이폰 › 연결 QR…」을 카메라로 찍어 주세요",
+            StatusHeader(symbol: "qrcode.viewfinder", color: .orange, title: "노트북의 QR 코드를 다시 스캔해 주세요",
+                         detail: "노트북의 연결 정보가 바뀌었어요. 노트북 작업 표시줄의 PadLink 아이콘을 클릭하고 「iPhone › QR 코드…」를 열어 카메라로 스캔해 주세요",
                          actionTitle: "다시 연결") { link.reconnect() }
         } else if !link.connected, link.blePhase == .btOff || link.blePhase == .btDenied, !laptop || qrHint {
             let off = link.blePhase == .btOff
@@ -102,24 +102,24 @@ struct PhoneView: View {
                 if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
             }
         } else if !laptop && qrHint {
-            StatusHeader(symbol: "qrcode.viewfinder", color: .orange, title: "노트북 QR을 찍어 주세요",
-                         detail: "블루투스로 노트북을 못 찾았어요. 노트북 트레이 PadLink 왼쪽 클릭 › 「아이폰 › 연결 QR…」을 카메라로 찍고 「PadLink에서 열기」를 눌러 주세요",
+            StatusHeader(symbol: "qrcode.viewfinder", color: .orange, title: "노트북의 QR 코드를 스캔해 주세요",
+                         detail: "블루투스로 노트북을 못 찾았어요. 노트북 작업 표시줄의 PadLink 아이콘을 클릭하고 「iPhone › QR 코드…」를 열어 카메라로 스캔한 뒤 「PadLink에서 열기」를 눌러 주세요",
                          spinner: true)
         } else if !laptop {
             StatusHeader(symbol: "antenna.radiowaves.left.and.right", color: .gray, title: "노트북 찾는 중",
-                         detail: "블루투스로 노트북 PadLink를 찾고 있어요", spinner: true)
+                         detail: "블루투스로 노트북을 찾고 있어요", spinner: true)
         } else if link.connected {
             let ok = link.wifi == .ok
             StatusHeader(symbol: ok ? "checkmark.circle.fill" : "exclamationmark.circle.fill", color: ok ? .green : .orange,
                          title: ok ? "노트북과 연결됨" : "블루투스로 연결됨",
                          detail: ok ? "Wi-Fi"
-                                    : link.wifiStop == .wrongLaptop ? "노트북이 맞는지 확인하지 못해 Wi-Fi로는 붙지 않았어요 · 다른 Wi-Fi에서 써 주세요"
-                                    : link.wifiStop == .tlsFailed ? "암호화 연결이 안 돼 글만 오가요 · 노트북에서 PadLink를 다시 켜 주세요"
-                                    : "Wi-Fi로는 노트북에 안 닿아요 · 글만 오가고 사진·파일·소리는 같은 Wi-Fi에서 돼요",
+                                    : link.wifiStop == .wrongLaptop ? "내 노트북인지 확인할 수 없어 연결하지 않았어요. 다른 Wi-Fi나 iPhone 개인용 핫스팟에 연결해 주세요"
+                                    : link.wifiStop == .tlsFailed ? "노트북에 안전하게 연결할 수 없어요. 노트북에서 PadLink를 다시 실행해 주세요"
+                                    : "지금은 텍스트만 복사돼요. 사진·파일·소리를 쓰려면 노트북과 같은 Wi-Fi에 연결해 주세요",
                          titleTrailing: link.deviceName.isEmpty ? "노트북" : link.deviceName, expanded: showSend)
         } else {
             StatusHeader(symbol: "antenna.radiowaves.left.and.right", color: .gray, title: "노트북 찾는 중",
-                         detail: "노트북 PadLink가 켜져 있는지, 같은 Wi-Fi인지 확인해 주세요. 계속 안 되면 QR을 다시 찍어 주세요",
+                         detail: "노트북에서 PadLink가 켜져 있는지, 같은 Wi-Fi인지 확인해 주세요. 계속 안 되면 QR 코드를 다시 스캔해 주세요",
                          spinner: true, actionTitle: "다시 연결") { link.reconnect() }
         }
     }

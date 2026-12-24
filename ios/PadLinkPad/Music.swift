@@ -163,7 +163,7 @@ final class LaptopMusic: ObservableObject {
                     self.setNow(n, jump: true)
                 } else {
                     self.nowAt = Date()
-                    if n?.ok == false { self.show(n?.note ?? "못 옮겼어요") }
+                    if n?.ok == false { self.show(n?.note ?? "재생 위치를 옮길 수 없어요") }
                 }
             }
         }
@@ -219,7 +219,7 @@ final class LaptopMusic: ObservableObject {
         } else if let n = m?.note {
             show(n)
         } else if pressed {
-            show("노트북에 닿지 않아요")
+            show("노트북에 연결할 수 없어요")
         }
         guard latest, pressed || m?.ok == true else { return }
         shuffle = knownShuffle
@@ -326,9 +326,9 @@ final class LaptopMusic: ObservableObject {
                         self.againTries += 1
                         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self.loadQueue(keepNote: true) }
                     } else if r.again != true { self.againTries = 0 }
-                    self.queueNote = self.queue.isEmpty ? (r.note ?? "대기 중인 곡이 없어요") : (keepNote ? self.queueNote : "")
+                    self.queueNote = self.queue.isEmpty ? (r.note ?? "대기 목록이 비어 있어요") : (keepNote ? self.queueNote : "")
                 } else {
-                    self.queueNote = r?.note ?? "노트북에 닿지 않아요"
+                    self.queueNote = r?.note ?? "노트북에 연결할 수 없어요"
                 }
             }
         }
@@ -341,7 +341,7 @@ final class LaptopMusic: ObservableObject {
             let r = try? await call("AUTOPLAY", AutoReply.self)
             await MainActor.run {
                 self.autoBusy = false
-                if r?.ok == true { self.queueAuto = r?.auto; self.autoLater = r?.later == true } else { self.queueNote = r?.note ?? "노트북에 닿지 않아요" }
+                if r?.ok == true { self.queueAuto = r?.auto; self.autoLater = r?.later == true } else { self.queueNote = r?.note ?? "노트북에 연결할 수 없어요" }
             }
             refresh()
             await MainActor.run { self.loadQueue(keepNote: true) }
@@ -356,7 +356,7 @@ final class LaptopMusic: ObservableObject {
             let r = try? await call("QPLAY \(item.i) \(item.hint)", Page.self)
             await MainActor.run {
                 self.queueBusy = nil
-                if r?.ok != true { self.queueNote = r?.note ?? "노트북에 닿지 않아요" }
+                if r?.ok != true { self.queueNote = r?.note ?? "노트북에 연결할 수 없어요" }
             }
             refresh()
             await MainActor.run { self.loadQueue(keepNote: true) }
@@ -377,7 +377,7 @@ final class LaptopMusic: ObservableObject {
         Task {
             let r = try? await call("HCLEAR", AutoReply.self)
             await MainActor.run {
-                if r?.ok == true { self.history = [] } else { self.queueNote = r?.note ?? "노트북에 닿지 않아요" }
+                if r?.ok == true { self.history = [] } else { self.queueNote = r?.note ?? "노트북에 연결할 수 없어요" }
             }
         }
     }
@@ -389,7 +389,7 @@ final class LaptopMusic: ObservableObject {
             let r = try? await call("HPLAY \(item.i) \(item.hint)", Page.self)
             await MainActor.run {
                 self.historyBusy = nil
-                if r?.ok != true { self.queueNote = r?.note ?? "노트북에 닿지 않아요" }
+                if r?.ok != true { self.queueNote = r?.note ?? "노트북에 연결할 수 없어요" }
             }
             refresh()
             await MainActor.run { self.loadQueue(keepNote: true); self.loadHistory() }
@@ -433,8 +433,8 @@ final class LaptopMusic: ObservableObject {
     struct SleepReply: Decodable { let ok: Bool; let sleep: String?; let sleepLeft: Double?; let note: String? }
 
     func setSleep(_ what: String) async -> String? {
-        guard let r = try? await call("SLEEP \(what)", SleepReply.self) else { return "노트북에 닿지 않아요" }
-        guard r.ok else { return r.note ?? "못 맞췄어요" }
+        guard let r = try? await call("SLEEP \(what)", SleepReply.self) else { return "노트북에 연결할 수 없어요" }
+        guard r.ok else { return r.note ?? "타이머를 설정할 수 없어요" }
         await MainActor.run {
             self.sleepEnd = Self.sleepDate(r.sleepLeft, Date())
             self.now?.sleep = r.sleep
@@ -600,15 +600,18 @@ final class LaptopMusic: ObservableObject {
               let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
         else { return false }
         if let q = items.first(where: { $0.name == "q" })?.value?.trimmingCharacters(in: .whitespacesAndNewlines), !q.isEmpty {
-            show("노트북에서 ‘\(q)’ 찾는 중…", keep: true)
+            show("")
+            loadingPlay = true
             Task {
                 do {
                     let r = try await call("SAY \(Self.b64(q))", Page.self)
-                    await MainActor.run { self.show(r.note ?? (r.ok ? "틀었어요" : "못 틀었어요")) }
+                    await MainActor.run { self.show(r.ok ? "" : r.note ?? "재생할 수 없어요") }
                 } catch {
-                    await MainActor.run { self.show("노트북에 닿지 않아요") }
+                    await MainActor.run { self.show("노트북에 연결할 수 없어요") }
                 }
                 refresh()
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                await MainActor.run { self.loadingPlay = false }
             }
             return true
         }
@@ -617,15 +620,18 @@ final class LaptopMusic: ObservableObject {
         else { return false }
         let link = String(raw[start.lowerBound...].prefix { !$0.isWhitespace })
         let next = items.contains { $0.name == "next" && $0.value == "1" }
-        show(next ? "노트북에 다음 곡으로 넣는 중…" : "노트북에서 트는 중…", keep: true)
+        show(next ? "대기 목록에 추가하는 중이에요" : "", keep: next)
+        if !next { loadingPlay = true }
         Task {
             do {
                 let r = try await call("LINK \(Self.b64(link))\(next ? " next" : "")", Page.self)
-                await MainActor.run { self.show(r.note ?? (r.ok ? "틀었어요" : "못 틀었어요")) }
+                await MainActor.run { self.show(r.ok ? "" : r.note ?? "재생할 수 없어요") }
             } catch {
-                await MainActor.run { self.show("노트북에 닿지 않아요") }
+                await MainActor.run { self.show("노트북에 연결할 수 없어요") }
             }
             refresh()
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            if !next { await MainActor.run { self.loadingPlay = false } }
         }
         return true
     }
@@ -638,10 +644,10 @@ final class LaptopMusic: ObservableObject {
                     if n.ok {
                         self.setNow(n, jump: true)
                         self.refresh()
-                    } else { self.show(n.note ?? "못 했어요") }
+                    } else { self.show(n.note ?? "지금은 조작할 수 없어요") }
                 }
             } catch {
-                await MainActor.run { self.show("노트북에 닿지 않아요") }
+                await MainActor.run { self.show("노트북에 연결할 수 없어요") }
             }
         }
     }
@@ -650,25 +656,25 @@ final class LaptopMusic: ObservableObject {
 
     func play(ctx: String, item: Item, how: PlayHow) {
         if how != .now { toastQueued(how == .next) }
-        request("PLAY \(ctx) \(item.i) \(how.rawValue) \(item.hint)", loading: how == .now, fail: "재생할 수 없음")
+        request("PLAY \(ctx) \(item.i) \(how.rawValue) \(item.hint)", loading: how == .now, fail: "재생할 수 없어요")
     }
 
     func playAll(ctx: String, shuffle: Bool) {
-        request("ALL \(ctx) \(shuffle ? "shuffle" : "play")", loading: true, fail: "재생할 수 없음")
+        request("ALL \(ctx) \(shuffle ? "shuffle" : "play")", loading: true, fail: "재생할 수 없어요")
     }
 
     func queueAll(ctx: String, next: Bool) {
         toastQueued(next)
-        request("ALL \(ctx) \(next ? "next" : "last")", loading: false, fail: "재생할 수 없음")
+        request("ALL \(ctx) \(next ? "next" : "last")", loading: false, fail: "재생할 수 없어요")
     }
 
     func playLink(_ url: String, how: String = "now") {
         if how == "next" || how == "last" { toastQueued(how == "next") }
-        request("LINK \(Self.b64(url))\(how == "now" ? "" : " \(how)")", loading: how == "now" || how == "shuffle" || how == "station", fail: "재생할 수 없음")
+        request("LINK \(Self.b64(url))\(how == "now" ? "" : " \(how)")", loading: how == "now" || how == "shuffle" || how == "station", fail: "재생할 수 없어요")
     }
 
     func homePlay(_ key: String) {
-        request("HOMEPLAY \(key)", loading: true, fail: "재생할 수 없음")
+        request("HOMEPLAY \(key)", loading: true, fail: "재생할 수 없어요")
     }
 
     struct AddReply: Decodable { let ok: Bool; let added: Bool?; let note: String? }
@@ -676,10 +682,10 @@ final class LaptopMusic: ObservableObject {
     func addToLibrary(ctx: String) async -> Bool {
         do {
             let r = try await call("ADDLIB \(ctx)", AddReply.self)
-            if !r.ok { await MainActor.run { failure = r.note ?? "보관함에 추가할 수 없음" } }
+            if !r.ok { await MainActor.run { failure = r.note ?? "보관함에 추가할 수 없어요" } }
             return r.ok && r.added == true
         } catch {
-            await MainActor.run { failure = "노트북에 닿지 않아요" }
+            await MainActor.run { failure = "노트북에 연결할 수 없어요" }
             return false
         }
     }
@@ -687,10 +693,10 @@ final class LaptopMusic: ObservableObject {
     @discardableResult func linkAct(_ url: String, _ how: String, _ extra: String? = nil) async -> Bool {
         do {
             let r = try await call("LINK \(Self.b64(url)) \(how)" + (extra.map { " \(Self.b64($0))" } ?? ""), AddReply.self)
-            if !r.ok { await MainActor.run { failure = r.note ?? "할 수 없음" } }
+            if !r.ok { await MainActor.run { failure = r.note ?? "지금은 할 수 없어요" } }
             return r.ok
         } catch {
-            await MainActor.run { failure = "노트북에 닿지 않아요" }
+            await MainActor.run { failure = "노트북에 연결할 수 없어요" }
             return false
         }
     }
@@ -703,10 +709,10 @@ final class LaptopMusic: ObservableObject {
     func addLink(_ url: String) async -> Bool {
         do {
             let r = try await call("LINK \(Self.b64(url)) add", AddReply.self)
-            if !r.ok { await MainActor.run { failure = r.note ?? "보관함에 추가할 수 없음" } }
+            if !r.ok { await MainActor.run { failure = r.note ?? "보관함에 추가할 수 없어요" } }
             return r.ok && r.added == true
         } catch {
-            await MainActor.run { failure = "노트북에 닿지 않아요" }
+            await MainActor.run { failure = "노트북에 연결할 수 없어요" }
             return false
         }
     }
@@ -719,7 +725,7 @@ final class LaptopMusic: ObservableObject {
                 let r = try await call(cmd, Page.self)
                 if !r.ok { why = r.note ?? fail }
             } catch {
-                why = "노트북에 닿지 않아요"
+                why = "노트북에 연결할 수 없어요"
             }
             await MainActor.run { self.failure = why }
             refresh()
@@ -782,7 +788,7 @@ struct MusicCard: View {
                     .alert("Apple Music", isPresented: $showAbout) {
                         Button("확인", role: .cancel) {}
                     } message: {
-                        Text("노트북 Apple Music을 여기서 고르고 틀어요")
+                        Text("노트북의 Apple Music을 여기서 재생할 수 있어요")
                     }
             }
             .cardRow()
@@ -809,7 +815,7 @@ struct MusicCard: View {
     private var emptyRow: some View {
         HStack(spacing: UI.gap) {
             RowIcon(symbol: "music.note.list", busy: music.now == nil)
-            Text(music.now == nil ? "노트북에 묻는 중" : "튼 곡이 없어요").font(.body)
+            Text(music.now == nil ? "불러오는 중이에요" : "재생 중이 아님").font(.body)
         }
         .accessibilityElement(children: .combine)
     }
@@ -861,7 +867,7 @@ struct NowPlayingRow: View {
             .onTapGesture(perform: open)
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.isButton)
-            .accessibilityHint("크게 열어요")
+            .accessibilityHint("플레이어를 열어요")
             Button { music.key("toggle") } label: { key(playing ? "pause.fill" : "play.fill") }
                 .padding(.vertical, card ? -14 : 0)
                 .accessibilityLabel(playing ? "일시정지" : "재생")
@@ -1341,7 +1347,7 @@ struct MusicPlayer: View {
         } else if !music.queueNote.isEmpty && music.queueAuto != false {
             Text(music.queueNote).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
         } else if music.queueAuto == true {
-            PhraseText("대기 곡이 끝나면|비슷한 음악을 이어 틀어요").font(.subheadline).foregroundStyle(.secondary)
+            PhraseText("대기 목록이 끝나면|비슷한 음악이 재생돼요").font(.subheadline).foregroundStyle(.secondary)
         } else {
             (Text("음악을 계속 재생하려면 ") + Text(Image(systemName: "infinity")) + Text(" 자동 재생을 켜세요"))
                 .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
@@ -1401,7 +1407,7 @@ struct MusicPlayer: View {
                 .buttonStyle(.plain)
                 .disabled(busy != nil)
                 .accessibilityElement(children: .combine)
-                .accessibilityValue(busy == item.i ? "트는 중이에요" : "")
+                .accessibilityValue(busy == item.i ? "재생하는 중이에요" : "")
             }
         }
     }
@@ -1662,7 +1668,7 @@ struct MusicPlayer: View {
                     .frame(width: 44, height: 44)
                     .foregroundStyle(Color.white.opacity(0.3))
                     .accessibilityLabel("AirPlay")
-                    .accessibilityValue("노트북 소리 듣기를 켜면 고를 수 있어요")
+                    .accessibilityValue("「스피커로 사용」을 켜면 고를 수 있어요")
             }
         }
         .overlay(alignment: .bottom) {
@@ -1874,7 +1880,7 @@ struct MusicPlayer: View {
                     close(true)
                     return
                 }
-                showActNote(r?.ok == true ? (r?.note ?? "") : (r?.note ?? "노트북에 닿지 않아요"))
+                showActNote(r?.ok == true ? (r?.note ?? "") : (r?.note ?? "노트북에 연결할 수 없어요"))
             }
         }
     }
@@ -1998,8 +2004,8 @@ struct MusicPlayer: View {
                         .padding(10).contentShape(Rectangle()).padding(-10)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("음소거 풀기")
-                .accessibilityHint("스피커로 쓰기를 켜요")
+                .accessibilityLabel("음소거 해제")
+                .accessibilityHint("「스피커로 사용」을 켜요")
             } else {
                 Image(systemName: "speaker.fill").font(speakerFont).foregroundStyle(.secondary).accessibilityHidden(true)
             }
@@ -2173,7 +2179,7 @@ struct VolumeBar: View {
         .onAppear { vol.prepare() }
         .animation(.easeOut(duration: 0.15), value: dragging)
         .accessibilityElement()
-        .accessibilityLabel("이 기기 소리 크기")
+        .accessibilityLabel("이 기기 볼륨")
         .accessibilityValue(muted ? "음소거" : "\(Int((vol.level * 100).rounded()))%")
         .accessibilityAdjustableAction { d in
             if muted { wake?() }
@@ -2411,7 +2417,7 @@ struct MusicProblemRow: View {
             if busy {
                 ProgressView().accessibilityLabel("다시 하는 중")
             } else {
-                Button("다시", action: retry).buttonStyle(.bordered).controlSize(.small)
+                Button("다시 시도", action: retry).buttonStyle(.bordered).controlSize(.small)
             }
         }
     }
@@ -2993,9 +2999,9 @@ struct MusicBrowser: View {
         defer { loading = false }
         do {
             let r = try await music.call(fresh ? "LIB fresh" : "LIB", LaptopMusic.Nav.self)
-            if r.ok { music.nav = r.items ?? [] } else { problem = r.note ?? "보관함을 못 읽었어요" }
+            if r.ok { music.nav = r.items ?? [] } else { problem = r.note ?? "보관함을 불러올 수 없어요" }
         } catch {
-            problem = "노트북에 닿지 않아요. 같은 Wi-Fi인지 봐 주세요"
+            problem = "노트북에 연결할 수 없어요. 같은 Wi-Fi인지 확인해 주세요"
         }
     }
 
@@ -3009,10 +3015,10 @@ struct MusicBrowser: View {
                 let r = try await music.call("SEARCH \(LaptopMusic.b64(q)) \(lib ? "lib" : "cat")", LaptopMusic.Page.self)
                 await MainActor.run {
                     loading = false
-                    if r.ok { result = r; tab = nil; searched = q; resolvePending(r) } else { pending = nil; problem = r.note ?? "못 찾았어요" }
+                    if r.ok { result = r; tab = nil; searched = q; resolvePending(r) } else { pending = nil; problem = r.note ?? "찾을 수 없어요" }
                 }
             } catch {
-                await MainActor.run { loading = false; pending = nil; problem = "노트북에 닿지 않아요. 같은 Wi-Fi인지 봐 주세요" }
+                await MainActor.run { loading = false; pending = nil; problem = "노트북에 연결할 수 없어요. 같은 Wi-Fi인지 확인해 주세요" }
             }
         }
     }
@@ -3216,9 +3222,9 @@ struct MusicPageView: View {
         }
         do {
             let r = try await music.call(cmd, LaptopMusic.Page.self)
-            if r.ok { page = r; items = r.items ?? []; Task { await applyLocal() } } else { problem = r.note ?? "못 열었어요" }
+            if r.ok { page = r; items = r.items ?? []; Task { await applyLocal() } } else { problem = r.note ?? "열 수 없어요" }
         } catch {
-            problem = "노트북에 닿지 않아요. 같은 Wi-Fi인지 봐 주세요"
+            problem = "노트북에 연결할 수 없어요. 같은 Wi-Fi인지 확인해 주세요"
         }
         if page?.head != nil { Task { await loadArt() } }
     }
@@ -3267,9 +3273,9 @@ struct MusicPageView: View {
                 items += r.items ?? []
                 end = r.end ?? true
                 if page?.head?.k == "playlist" { Task { await loadArt(); await applyLocal() } }
-            } else { problem = r.note ?? "더 못 불러왔어요" }
+            } else { problem = r.note ?? "더 불러올 수 없어요" }
         } catch {
-            problem = "노트북에 닿지 않아요"
+            problem = "노트북에 연결할 수 없어요"
         }
     }
 
@@ -3420,7 +3426,7 @@ struct SyncedLyrics: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(line.isEmpty ? "간주" : line)
-        .accessibilityHint("이 줄부터 틀어요")
+        .accessibilityHint("여기부터 재생해요")
         .accessibilityAddTraits(i == cur ? .isSelected : [])
     }
 

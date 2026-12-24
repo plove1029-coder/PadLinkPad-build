@@ -5,7 +5,7 @@ import UIKit
 @available(iOS 16, *)
 struct SendFilesIntent: AppIntent {
     static var title: LocalizedStringResource = "노트북으로 파일 보내기"
-    static var description = IntentDescription("사진·영상·파일을 노트북 다운로드 폴더의 PadLink로 보내요. 노트북이 꺼져 있으면 담아 두었다가 닿을 때 보내요.")
+    static var description = IntentDescription("사진·영상·파일을 노트북 다운로드 폴더의 PadLink로 보내요. 노트북이 꺼져 있으면 다음에 연결될 때 자동으로 보내요.")
     static var openAppWhenRun = false
 
     @Parameter(title: "파일", supportedTypeIdentifiers: ["public.item"], inputConnectionBehavior: .connectToPreviousIntentResult)
@@ -28,7 +28,7 @@ struct SendFilesIntent: AppIntent {
         switch outcome {
         case .sent: text = "\(what)\(ids.count == 1 ? "을" : "를") 노트북으로 보냈어요"
         case .sending: text = "\(what)\(ids.count == 1 ? "을" : "를") 보내는 중이에요. 클 때는 PadLink를 열어 두세요"
-        case .waiting: text = "노트북에 닿지 않아 담아 두었어요. Wi-Fi로 닿으면 보낼게요"
+        case .waiting: text = "지금은 노트북에 연결할 수 없어요. 연결되면 자동으로 보낼게요"
         case .failed(let why): throw SendError.say(why)
         }
         return .result(dialog: IntentDialog(stringLiteral: text))
@@ -49,20 +49,20 @@ struct SendFilesIntent: AppIntent {
 
 @available(iOS 16, *)
 struct SendTextIntent: AppIntent {
-    static var title: LocalizedStringResource = "노트북으로 글 보내기"
-    static var description = IntentDescription("글이나 링크를 노트북 클립보드에 넣어요. 노트북에서 바로 붙여넣으면 돼요.")
+    static var title: LocalizedStringResource = "노트북으로 텍스트 보내기"
+    static var description = IntentDescription("텍스트나 링크를 노트북 클립보드에 넣어요. 노트북에서 바로 붙여넣으면 돼요.")
     static var openAppWhenRun = false
 
-    @Parameter(title: "글", inputConnectionBehavior: .connectToPreviousIntentResult)
+    @Parameter(title: "텍스트", inputConnectionBehavior: .connectToPreviousIntentResult)
     var text: String
 
     static var parameterSummary: some ParameterSummary { Summary("노트북으로 \(\.$text) 보내기") }
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        guard !text.isEmpty else { throw SendError.say("보낼 글이 없어요") }
-        guard text.utf8.count <= 512 * 1024 else { throw SendError.say("글이 너무 길어요") }
+        guard !text.isEmpty else { throw SendError.say("보낼 텍스트가 없어요") }
+        guard text.utf8.count <= 512 * 1024 else { throw SendError.say("텍스트가 너무 길어요") }
         try await SendWake.up()
-        guard await SendText.send(text) else { throw SendError.say("노트북에 닿지 않아요. 같은 Wi-Fi인지 확인해 주세요") }
+        guard await SendText.send(text) else { throw SendError.say("노트북에 연결할 수 없어요. 같은 Wi-Fi인지 확인해 주세요") }
         return .result(dialog: IntentDialog(stringLiteral: "노트북 클립보드에 넣었어요"))
     }
 }

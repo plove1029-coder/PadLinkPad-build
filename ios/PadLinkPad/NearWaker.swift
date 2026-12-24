@@ -74,7 +74,7 @@ final class NearWaker: NSObject, CLLocationManagerDelegate {
 
         let c = UNMutableNotificationContent()
         c.title = "PadLink"
-        c.body = "노트북 가까이 왔어요. 눌러서 클립보드 연결을 켜세요."
+        c.body = "노트북이 가까이 있어요. 눌러서 PadLink를 열면 바로 연결돼요."
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "near", content: c, trigger: nil), withCompletionHandler: nil)
         log("가까이 감 — 알림 띄움")
     }

@@ -44,12 +44,12 @@ targets:
               - public.heic
               - public.movie
               - com.adobe.pdf
-        NSBluetoothAlwaysUsageDescription: 노트북 PadLink와 연결해 클립보드를 주고받습니다.
-        NSLocalNetworkUsageDescription: 같은 Wi-Fi의 노트북 PadLink와 사진·파일을 주고받습니다.
-        NSLocationWhenInUseUsageDescription: 노트북 PadLink 가까이 왔을 때 알려 드리려고 노트북 신호(비컨)를 확인합니다.
-        NSLocationAlwaysAndWhenInUseUsageDescription: 앱이 꺼져 있어도 노트북 PadLink 가까이 오면 알려 드리려고 노트북 신호(비컨)를 확인합니다. 위치를 기록하거나 보내지 않습니다.
+        NSBluetoothAlwaysUsageDescription: 노트북과 연결해 키보드·마우스와 클립보드를 함께 사용합니다.
+        NSLocalNetworkUsageDescription: 같은 Wi-Fi에 있는 노트북과 사진·파일을 주고받습니다.
+        NSLocationWhenInUseUsageDescription: 노트북이 가까이 있을 때 알림을 보내려고 위치를 사용합니다. 위치를 기록하거나 보내지 않습니다.
+        NSLocationAlwaysAndWhenInUseUsageDescription: 앱이 꺼져 있어도 노트북이 가까이 있으면 알림을 보내려고 위치를 사용합니다. 위치를 기록하거나 보내지 않습니다.
         NSPhotoLibraryUsageDescription: 스크린샷을 찍으면 바로 붙여넣을 수 있게 클립보드에 넣습니다. 다른 사진은 읽거나 보내지 않습니다.
-        NSAppleMusicUsageDescription: 곡 고르기 화면을 이 기기 Apple Music 보관함과 같게 보이려고 플레이리스트 순서·곡 표지·만든 이를 읽습니다. 바꾸거나 보내지 않습니다.
+        NSAppleMusicUsageDescription: 음악 화면에 내 플레이리스트와 앨범 표지를 표시하려고 Apple Music 보관함을 읽습니다. 보관함을 바꾸거나 다른 곳으로 보내지 않습니다.
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
         UIBackgroundModes:
@@ -59,8 +59,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.plove.padlink
         TARGETED_DEVICE_FAMILY: "1,2"
-        MARKETING_VERSION: "1.55"
-        CURRENT_PROJECT_VERSION: "135"
+        MARKETING_VERSION: "1.56"
+        CURRENT_PROJECT_VERSION: "136"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         SWIFT_VERSION: "5.0"
         CODE_SIGNING_ALLOWED: "NO"

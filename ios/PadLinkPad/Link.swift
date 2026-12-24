@@ -385,7 +385,7 @@ final class Link: NSObject, ObservableObject {
         lastChange = UIPasteboard.general.changeCount
         send(type: Self.typeClipboard, text: s)
         log("\(me) 클립보드 보냄(\(s.count)자)")
-        activity("클립보드 글 보냄 (\(s.count)자)", text: true)
+        activity("텍스트를 보냈어요 (\(s.count)자)", text: true)
     }
 
     private var unlockedAt = Date.distantPast
@@ -428,7 +428,7 @@ final class Link: NSObject, ObservableObject {
         guard !s.isEmpty, s != lastFromLaptop else { return }
         send(type: Self.typeClipboard, text: s)
         log("\(me) 클립보드 보냄(\(s.count)자)")
-        activity("클립보드 글 보냄 (\(s.count)자)", text: true)
+        activity("텍스트를 보냈어요 (\(s.count)자)", text: true)
     }
 
 
@@ -509,7 +509,7 @@ final class Link: NSObject, ObservableObject {
             }
             guard !files.isEmpty else {
                 event("\(self.me) 클립보드 사진·영상을 읽지 못함(\(providers.count)개)")
-                activity("클립보드를 읽지 못했어요 — 설정 › PadLink › 다른 앱에서 붙여넣기 › 허용", error: true, text: true)
+                activity("클립보드를 읽을 수 없어요. 설정 › PadLink › 다른 앱에서 붙여넣기를 허용으로 바꿔 주세요", error: true, text: true)
                 await bt.end()
                 return
             }
@@ -530,10 +530,10 @@ final class Link: NSObject, ObservableObject {
             do {
                 try await LanClient.shared.request("PUTM \(total) \(list)", body: .files(files), sent: { self.advance(m, $0) })
                 event("\(self.me) \(what) 보냄(\(kb)KB, \(String(format: "%.1f", Date().timeIntervalSince(t0)))초)")
-                activity("\(what) 보냄 (\(kb)KB)")
+                activity("\(what)\(what.hasSuffix("개") ? "를" : "을") 보냈어요 (\(kb)KB)")
             } catch {
                 event("\(what) 보내기 실패(\(Self.appState())): \(error.localizedDescription)")
-                activity(Self.failText("보내지 못했어요(\(what))", error), error: true)
+                activity(Self.failText("\(what)\(what.hasSuffix("개") ? "를" : "을") 보내지 못했어요", error), error: true)
             }
             await bt.end()
         }
@@ -542,7 +542,7 @@ final class Link: NSObject, ObservableObject {
     private func sendPasteboardImage(background bg: Bool) {
         guard let d = pasteboardImageData() else {
             event("\(me) 클립보드 사진을 읽지 못함\(bg ? "(뒤에 있을 때)" : "") — 설정 > PadLink > 다른 앱에서 붙여넣기 > 허용")
-            activity("클립보드를 읽지 못했어요 — 설정 › PadLink › 다른 앱에서 붙여넣기 › 허용", error: true, text: true)
+            activity("클립보드를 읽을 수 없어요. 설정 › PadLink › 다른 앱에서 붙여넣기를 허용으로 바꿔 주세요", error: true, text: true)
             return
         }
         sendImage(d)
@@ -581,7 +581,7 @@ final class Link: NSObject, ObservableObject {
                 try await LanClient.shared.request("PUT \(d.count)", body: .data(d))
                 let ms = Int(Date().timeIntervalSince(t0) * 1000)
                 event("\(self.me) 사진 보냄(\(d.count / 1024)KB, 연결 \(LanClient.shared.lastConnectMs)ms, 전체 \(ms)ms)")
-                activity("사진 보냄 (\(d.count / 1024)KB)")
+                activity("사진을 보냈어요 (\(d.count / 1024)KB)")
             } catch {
                 if Task.isCancelled { await bt.end(); return }
                 event("사진 보내기 실패(\(Self.appState())): \(error.localizedDescription)")
@@ -589,7 +589,7 @@ final class Link: NSObject, ObservableObject {
                     await MainActor.run { self.bleSendImage(d) }
                 } else {
                     await MainActor.run { self.unsentImage = (d, Date()) }
-                    activity(Self.failText("사진을 보내지 못했어요 — Wi-Fi가 다시 닿으면 보낼게요", error), error: true)
+                    activity(Self.failText("사진을 보내지 못했어요. Wi-Fi에 다시 연결되면 보낼게요", error), error: true)
                 }
             }
             await bt.end()
@@ -619,7 +619,7 @@ final class Link: NSObject, ObservableObject {
                 }
                 await MainActor.run { if self.pendingImage == id { self.pendingImage = nil } }
                 event("노트북 사진 받음(\(d.count / 1024)KB)")
-                activity("사진 받음 (\(d.count / 1024)KB) — 붙여넣을 수 있어요")
+                activity("사진을 받았어요. 바로 붙여넣을 수 있어요 (\(d.count / 1024)KB)")
             } catch {
                 if await MainActor.run(body: { self.bleCarry && self.bleReady }) {
                     event("Wi-Fi로 사진 못 받음(\(error.localizedDescription)) — 블루투스로")
@@ -630,7 +630,7 @@ final class Link: NSObject, ObservableObject {
                 activity(Self.failText("사진을 받지 못했어요", error), error: true)
                 await MainActor.run { self.pendingImage = id }
                 event("노트북 사진 받기 실패(\(Self.appState())): \(error.localizedDescription) — 앞으로 열거나 VPN을 끄면 다시 받음")
-                if case LanError.blocked = error { postNotice("노트북 사진을 못 받았어요 — LocalDevVPN을 끄거나 로컬 네트워크 권한을 켜면 바로 받아요") }
+                if case LanError.blocked = error { postNotice("노트북 사진을 받지 못했어요. LocalDevVPN을 끄거나 로컬 네트워크 권한을 켜면 바로 받아요") }
             }
             await bt.end()
         }
@@ -687,10 +687,10 @@ final class Link: NSObject, ObservableObject {
                 event("파일 받기 시작: \(url.lastPathComponent)(\(size / 1024)KB, \(Self.appState()))")
                 try await LanClient.shared.request("GETF \(id)", sink: { try h.write(contentsOf: $0); self.advance(m, $0.count) })
                 event("파일 받음: \(url.lastPathComponent) — 「파일」 앱 › \(place) › PadLink")
-                activity("파일 받음: \(url.lastPathComponent) — 「파일」 앱 › PadLink")
+                activity("\(url.lastPathComponent) 파일을 받았어요. 「파일」 앱의 PadLink 폴더에 있어요")
                 await MainActor.run {
                     if UIApplication.shared.applicationState != .active {
-                        postNotice("파일 받음: \(url.lastPathComponent)")
+                        postNotice("\(url.lastPathComponent) 파일을 받았어요")
                     }
                 }
             } catch {
@@ -701,10 +701,10 @@ final class Link: NSObject, ObservableObject {
                     await bt.end()
                     return
                 }
-                activity(Self.failText("파일을 받지 못했어요(\(name))", error), error: true)
+                activity(Self.failText("\(name) 파일을 받지 못했어요", error), error: true)
                 await MainActor.run { self.pendingFiles.append(PendingFile(id: id, name: name, size: size)) }
                 event("파일 받기 실패(\(name), \(Self.appState())): \(error.localizedDescription) — 앞으로 열거나 VPN을 끄면 다시 받음")
-                if case LanError.blocked = error { postNotice("파일(\(name))을 못 받았어요 — LocalDevVPN을 끄거나 로컬 네트워크 권한을 켜면 바로 받아요") }
+                if case LanError.blocked = error { postNotice("\(name) 파일을 받지 못했어요. LocalDevVPN을 끄거나 로컬 네트워크 권한을 켜면 바로 받아요") }
             }
             await bt.end()
         }
@@ -726,7 +726,7 @@ final class Link: NSObject, ObservableObject {
                 defer { self.finish(m) }
                 try await LanClient.shared.request("PUTF \(size) \(name)", body: .file(url, size), sent: { self.advance(m, $0) })
                 event("노트북으로 파일 보냄: \(url.lastPathComponent) (노트북 다운로드 › PadLink)")
-                activity("파일 보냄: \(url.lastPathComponent)")
+                activity("\(url.lastPathComponent) 파일을 보냈어요")
             } catch {
                 if tryWifi { event("파일 보내기 실패(\(url.lastPathComponent)): \(error.localizedDescription)") }
                 if await MainActor.run(body: { self.bleCarry && self.bleReady }) {
@@ -738,10 +738,11 @@ final class Link: NSObject, ObservableObject {
                         await MainActor.run { self.bleSendFile(copy, cleanup: tmp) }
                     } catch {
                         try? FileManager.default.removeItem(at: tmp)
-                        activity("파일을 보내지 못했어요(\(url.lastPathComponent)) — 파일을 읽지 못함", error: true)
+                        event("블루투스로 보내려던 파일을 읽지 못함(\(url.lastPathComponent)): \(error.localizedDescription)")
+                        activity("\(url.lastPathComponent) 파일을 읽지 못해 보내지 못했어요", error: true)
                     }
                 } else {
-                    activity(Self.failText("파일을 보내지 못했어요(\(url.lastPathComponent))", error), error: true)
+                    activity(Self.failText("\(url.lastPathComponent) 파일을 보내지 못했어요", error), error: true)
                 }
             }
             await bt.end()
@@ -750,15 +751,15 @@ final class Link: NSObject, ObservableObject {
 
     private static func failText(_ what: String, _ error: Error) -> String {
         if case LanError.blocked = error {
-            return "노트북에 닿지 못했어요 — LocalDevVPN을 끄거나 설정 › PadLink › 로컬 네트워크를 켜 주세요"
+            return "노트북에 연결할 수 없어요. LocalDevVPN을 끄거나 설정 › PadLink › 로컬 네트워크를 켜 주세요"
         }
         if case LanError.wrongLaptop = error {
-            return "\(what) — 노트북이 맞는지 확인하지 못해 붙지 않았어요"
+            return "\(what). 내 노트북인지 확인할 수 없어 연결하지 않았어요"
         }
         if case LanError.tls = error {
-            return "\(what) — 암호화 연결이 안 돼요. 노트북에서 PadLink를 다시 켜 주세요"
+            return "\(what). 노트북에 안전하게 연결할 수 없어요. 노트북에서 PadLink를 다시 실행해 주세요"
         }
-        return "\(what) — 노트북과 같은 Wi-Fi인지 확인해 주세요"
+        return "\(what). 노트북과 같은 Wi-Fi인지 확인해 주세요"
     }
 
     private static func safeName(_ n: String) -> String {
@@ -891,7 +892,7 @@ final class Link: NSObject, ObservableObject {
     private func askBle(_ kind: String, _ id: Int, file: PendingFile? = nil) {
         if let f = file { askedFiles[id] = f } else { askedImage = id }
         event("블루투스로 \(kind == "img" ? "사진" : "파일") 달라고 함(\(id), Wi-Fi \(lanMode ? (lanUp ? "붙음" : "없음") : "\(wifi)"))")
-        activity(kind == "img" ? "Wi-Fi가 안 닿아 사진을 블루투스로 받는 중…" : "Wi-Fi가 안 닿아 파일(\(file?.name ?? ""))을 블루투스로 받는 중(느림)…")
+        activity("Wi-Fi에 연결되지 않아 블루투스로 받는 중이에요")
         sendBle(type: Self.typeAsk, text: "\(kind) \(id)")
     }
 
@@ -942,7 +943,7 @@ final class Link: NSObject, ObservableObject {
             if let id = askedImage, pendingImage == id { pendingImage = nil }
             askedImage = nil
             event("노트북 사진 받음(블루투스, \(speed))")
-            activity("사진 받음 (블루투스, \(speed)) — 붙여넣을 수 있어요")
+            activity("사진을 받았어요. 바로 붙여넣을 수 있어요 (블루투스, \(speed))")
         } else {
             try? x.handle?.close()
             let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -955,8 +956,8 @@ final class Link: NSObject, ObservableObject {
             }
             if let k = askedFiles.first(where: { $0.value.name == x.name })?.key { askedFiles[k] = nil }
             event("파일 받음(블루투스, \(speed)): \(dest.lastPathComponent)")
-            activity("파일 받음 (블루투스): \(dest.lastPathComponent) — 「파일」 앱 › PadLink")
-            if UIApplication.shared.applicationState != .active { postNotice("파일 받음: \(dest.lastPathComponent)") }
+            activity("\(dest.lastPathComponent) 파일을 받았어요. 「파일」 앱의 PadLink 폴더에 있어요")
+            if UIApplication.shared.applicationState != .active { postNotice("\(dest.lastPathComponent) 파일을 받았어요") }
         }
         sendBle(type: Self.typeResult, text: "\(x.t) ok")
     }
@@ -967,7 +968,7 @@ final class Link: NSObject, ObservableObject {
         try? x.handle?.close()
         if let u = x.url { try? FileManager.default.removeItem(at: u) }
         event("블루투스로 받기 실패(\(x.name)): \(why)")
-        activity("블루투스로 받지 못했어요(\(x.kind == "img" ? "사진" : x.name)) — \(why)", error: true)
+        activity("\(x.kind == "img" ? "사진을" : "\(x.name) 파일을") 받지 못했어요. 다시 시도해 주세요", error: true)
         if bleReady { sendBle(type: Self.typeResult, text: "\(x.t) fail \(why)") }
     }
 
@@ -987,7 +988,7 @@ final class Link: NSObject, ObservableObject {
         guard size > 0 else { drop(); activity("빈 파일은 보내지 않아요(\(url.lastPathComponent))", error: true); return }
         guard size <= Self.bleMaxFile else {
             drop()
-            activity("파일이 커서(200MB 넘음) 블루투스로는 못 보내요 — 노트북과 같은 Wi-Fi(핫스팟)에서 보내 주세요", error: true)
+            activity("200MB가 넘는 파일은 Wi-Fi로만 보낼 수 있어요. 노트북과 같은 Wi-Fi에 연결해 주세요", error: true)
             return
         }
         guard let h = try? FileHandle(forReadingFrom: url) else { drop(); activity("파일을 읽지 못했어요(\(url.lastPathComponent))", error: true); return }
@@ -1012,7 +1013,7 @@ final class Link: NSObject, ObservableObject {
         MainActor.assumeIsolated { o.bt = BackgroundTime("블루투스 보내기") }
         let name = o.name.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
         event("블루투스로 보내기 시작: \(o.what)(\(o.size / 1024)KB, \(Self.appState()))")
-        activity("Wi-Fi가 안 닿아 \(o.what)을(를) 블루투스로 보내는 중(느림)…")
+        activity("Wi-Fi에 연결되지 않아 블루투스로 보내는 중이에요")
         showProgress("보내는 중", o.what, done: 0, size: o.size, started: o.started, force: true)
         sendBle(type: Self.typeStart, text: "{\"t\":\(o.t),\"k\":\"\(o.kind)\",\"name\":\"\(name)\",\"size\":\(o.size)}")
         DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
@@ -1051,8 +1052,8 @@ final class Link: NSObject, ObservableObject {
             let why = a.count > 3 ? a[3] : ""
             if a[1] == "img" { askedImage = nil } else { askedFiles[id] = nil }
             event("노트북이 블루투스로 못 줌: \(text)")
-            activity(why == "big" ? "파일이 커서(200MB 넘음) 블루투스로는 못 받아요 — 같은 Wi-Fi(핫스팟)에서 다시 보내 주세요"
-                                  : "노트북에 그 \(a[1] == "img" ? "사진" : "파일")이 더는 없어요", error: true)
+            activity(why == "big" ? "200MB가 넘는 파일은 Wi-Fi로만 받을 수 있어요. 노트북과 같은 Wi-Fi에 연결해 주세요"
+                                  : "노트북에서 \(a[1] == "img" ? "사진을" : "파일을") 찾을 수 없어요", error: true)
             return
         }
         guard let t = UInt16(a[0]) else { return }
@@ -1068,7 +1069,7 @@ final class Link: NSObject, ObservableObject {
             o.finished = true
             let sec = max(0.1, Date().timeIntervalSince(o.started))
             event("블루투스로 보냄: \(o.what)(\(o.size / 1024)KB, \(Int(sec))초)")
-            activity("\(o.what) 보냄 (블루투스, \(o.size / 1024)KB, \(Int(sec))초)")
+            activity("\(o.kind == "img" ? "사진을" : "\(o.what) 파일을") 보냈어요 (블루투스, \(o.size / 1024)KB, \(Int(sec))초)")
             endOut(o)
         default:
             if a.count > 2, a[2] == "dup" {
@@ -1083,7 +1084,7 @@ final class Link: NSObject, ObservableObject {
 
     private func failOut(_ o: OutTransfer, _ why: String) {
         event("블루투스로 보내기 실패(\(o.what)): \(why)")
-        activity("\(o.what)을(를) 보내지 못했어요 — \(why)", error: true)
+        activity("\(o.kind == "img" ? "사진을" : "\(o.what) 파일을") 보내지 못했어요. 다시 시도해 주세요", error: true)
         endOut(o)
     }
 
@@ -1129,7 +1130,7 @@ final class Link: NSObject, ObservableObject {
             UIPasteboard.general.string = text
             lastChange = UIPasteboard.general.changeCount
             event("노트북 클립보드 받음(\(text.count)자, \(Self.appState())) — 넣기 \(lastChange != before ? "됨" : "안 됨")")
-            activity("클립보드 글 받음 (\(text.count)자)", text: true)
+            activity("텍스트를 받았어요 (\(text.count)자)", text: true)
         case Self.typeHello:
             log("노트북 hello: \(text)")
         case Self.typeDiag:

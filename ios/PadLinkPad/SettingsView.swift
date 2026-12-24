@@ -21,7 +21,7 @@ struct SettingsView: View {
                 ValueRow(symbol: "info.circle", title: "버전", value: DiagnosticsView.version)
                 CardDivider()
                 if let left = AppExpiry.left {
-                    ValueRow(symbol: "calendar", title: "앱 기한", value: left)
+                    ValueRow(symbol: "calendar", title: "앱 사용 기한", value: left)
                     CardDivider()
                 }
                 NavigationLink { DiagnosticsView().environmentObject(EventLog.shared) } label: { NavRow(symbol: "stethoscope", title: "진단 기록 보기") }

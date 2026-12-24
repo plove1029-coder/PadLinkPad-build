@@ -7,33 +7,33 @@ struct OnboardingView: View {
 
     private struct Page { let symbol: String; let title: String; let lines: [String] }
     private static let pipLines = [
-        "앱을 열면 작은 창이|저절로 떠요.",
-        "이 창이 있으면 앱을 닫아도|클립보드가 계속 오가요.",
-        "거슬리면 화면 끝으로|밀어 숨기세요.",
+        "앱을 열면 작은 창이|자동으로 나타나요.",
+        "창이 있는 동안에는|앱을 닫아도|클립보드가 계속 공유돼요.",
+        "화면 끝으로 밀면|숨길 수 있어요.",
     ]
     private static let padPages = [
         Page(symbol: "laptopcomputer", title: "노트북과 연결하기", lines: [
             "노트북에서 PadLink를 켜면|블루투스로 연결돼요.",
-            "노트북 마우스와 키보드로|아이패드를 조작할 수 있어요.",
+            "노트북 마우스와 키보드로|iPad를 조작할 수 있어요.",
         ]),
         Page(symbol: "hand.raised.fill", title: "권한 허용", lines: [
             "「시작하기」를 누르면|권한 창이 하나씩 떠요.",
             "블루투스, 알림, 위치,|사진, 로컬 네트워크를|모두 허용해 주세요.",
             "위치를 한 번 더 물으면|「항상 허용으로 변경」을|골라 주세요.",
         ]),
-        Page(symbol: "pip.fill", title: "뒤에서 켜 두기", lines: pipLines),
+        Page(symbol: "pip.fill", title: "백그라운드 연결 유지", lines: pipLines),
     ]
     private static let phonePages = [
         Page(symbol: "laptopcomputer", title: "노트북과 연결하기", lines: [
-            "노트북에서 PadLink를|켜 두면 저절로 연결돼요.",
+            "노트북에서 PadLink를|켜 두면 자동으로 연결돼요.",
             "못 찾으면 앱이|다른 방법을 알려 줘요.",
         ]),
         Page(symbol: "hand.raised.fill", title: "권한 허용", lines: [
             "「시작하기」를 누르면|권한 창이 하나씩 떠요.",
             "블루투스, 사진, 알림,|로컬 네트워크를|모두 허용해 주세요.",
         ]),
-        Page(symbol: "pip.fill", title: "뒤에서 켜 두기", lines: PipKeeper.offByDefault
-            ? ["이 아이폰은|꺼 두고 시작해요.", "켜면 앱을 닫아도|클립보드가 계속 오가요.", "대신 화면이|저절로 안 잠겨요."]
+        Page(symbol: "pip.fill", title: "백그라운드 연결 유지", lines: PipKeeper.offByDefault
+            ? ["이 iPhone은|꺼 두고 시작해요.", "켜면 앱을 닫아도|클립보드가 계속 공유돼요.", "대신 화면이|자동으로 잠기지 않아요."]
             : pipLines),
     ]
     private var pages: [Page] { phone ? Self.phonePages : Self.padPages }

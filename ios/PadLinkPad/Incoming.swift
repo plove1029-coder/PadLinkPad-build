@@ -34,9 +34,9 @@ struct Incoming: ViewModifier {
     }
 
     private static func question(_ o: OtherLaptop) -> String {
-        let what = "복사한 글·사진과 파일이 새 노트북(\(o.name))으로 가요. "
+        let what = "복사한 텍스트·사진과 파일이 새 노트북(\(o.name))으로 가요. "
         return what + (o.info.code.isEmpty ? "내 노트북이 아니면 취소해 주세요."
-                                           : "노트북 트레이 「아이폰 › 연결 QR…」 창의 확인 번호가 \(o.info.code)일 때만 바꿔 주세요.")
+                                           : "노트북의 「iPhone › QR 코드…」 창에 나온 확인 번호가 \(o.info.code)일 때만 바꿔 주세요.")
     }
 
     private func receive(_ url: URL) {
@@ -48,7 +48,8 @@ struct Incoming: ViewModifier {
             } else if url.startAccessingSecurityScopedResource() {
                 ask.append(url)
             } else {
-                activity("파일을 읽지 못했어요(\(url.lastPathComponent)) — 공유에서 PadLink를 골라 주세요", error: true)
+                event("파일을 열 수 없음: \(url.lastPathComponent)")
+                activity("파일을 열 수 없어요. 공유 메뉴에서 PadLink를 선택해 주세요", error: true)
             }
             return
         }

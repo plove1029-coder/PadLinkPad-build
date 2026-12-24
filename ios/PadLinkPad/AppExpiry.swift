@@ -23,7 +23,7 @@ enum AppExpiry {
         guard let exp = date else { return nil }
         let hours = exp.timeIntervalSinceNow / 3600
         guard hours < warnHours else { return nil }
-        return hours >= 1 ? "앱 기한이 \(Int(hours))시간 남았어요. SideStore에서 갱신하세요" : "앱 기한이 곧 끝나요. SideStore에서 갱신하세요"
+        return hours >= 1 ? "\(Int(hours))시간 뒤에는 앱이 열리지 않아요. SideStore에서 갱신해 주세요" : "곧 앱이 열리지 않아요. SideStore에서 갱신해 주세요"
     }
 
     static func scheduleReminder() {
@@ -35,7 +35,7 @@ enum AppExpiry {
         guard fire > Date() else { return }
         let c = UNMutableNotificationContent()
         c.title = "PadLink"
-        c.body = "앱 사용 기한이 \(Int(warnHours))시간 남았어요. SideStore를 열고 갱신(Refresh)해 주세요. 지나면 앱이 열리지 않아요."
+        c.body = "\(Int(warnHours))시간 뒤에는 앱이 열리지 않아요. SideStore를 열고 갱신(Refresh)해 주세요."
         let when = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: fire)
         center.add(UNNotificationRequest(identifier: id, content: c,
                                          trigger: UNCalendarNotificationTrigger(dateMatching: when, repeats: false)),

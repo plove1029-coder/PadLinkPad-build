@@ -35,7 +35,7 @@ final class CheckTests: XCTestCase {
             check(text("노트북과 연결하기").waitForExistence(timeout: 5), "안내\(tag): 첫 장이 열림")
             sleep(1)
             shot("guide-1\(tag)")
-            for (n, title) in [(2, "권한 허용"), (3, "뒤에서 켜 두기")] {
+            for (n, title) in [(2, "권한 허용"), (3, "백그라운드 연결 유지")] {
                 app.buttons["다음"].tap()
                 sleep(1)
                 check(text(title).exists, "안내\(tag): \(n)장 \(title)")
@@ -82,16 +82,16 @@ final class CheckTests: XCTestCase {
     func test1HomeSettings() {
         guard openSettings() else { return }
         for row in ["도움말", "사용 안내 다시 보기", "버전", "진단 기록 보기"] { check(text(row).exists, "설정: \(row) 줄이 있음") }
-        let keep = app.switches["뒤에서 켜 두기"]
-        check(keep.exists, "설정: 뒤에서 켜 두기 스위치가 있음")
-        if device == "pad" { check(keep.value as? String == "1", "설정: 앱을 열면 뒤에서 켜 두기(PIP)가 저절로 켜짐") }
+        let keep = app.switches["백그라운드 연결 유지"]
+        check(keep.exists, "설정: 백그라운드 연결 유지 스위치가 있음")
+        if device == "pad" { check(keep.value as? String == "1", "설정: 앱을 열면 백그라운드 연결 유지(PIP)가 저절로 켜짐") }
         sleep(1)
         shot("settings")
         touchSizes("설정")
         oneLine("설정")
         order("file 1000 1 메모.txt")
         app.buttons["최근 활동"].firstMatch.tap()
-        check(text("파일 받음: 메모").waitForExistence(timeout: 8), "설정: 최근 활동에 받은 파일이 보임")
+        check(text("파일을 받았어요").waitForExistence(timeout: 8), "설정: 최근 활동에 받은 파일이 보임")
         sleep(4)
         check(app.navigationBars["최근 활동"].exists, "설정: 최근 활동이 저절로 닫히지 않음")
         shot("settings-activity")
@@ -100,7 +100,7 @@ final class CheckTests: XCTestCase {
     }
 
     func test2Sound() {
-        let listen = app.switches["노트북 소리 듣기"], pick = app.staticTexts["AirPlay"]
+        let listen = app.switches["스피커로 사용"], pick = app.staticTexts["AirPlay"]
         reveal(pick)
         guard listen.exists, pick.exists else { check(false, "소리: 듣기 스위치와 AirPlay 줄이 있음"); return }
         check(app.staticTexts[device == "pad" ? "iPad" : "iPhone"].exists, "소리: AirPlay 줄에 이 기기 이름이 보임")
@@ -117,7 +117,7 @@ final class CheckTests: XCTestCase {
         listen.tap()
         check(text("에서 재생 중").waitForExistence(timeout: 15),"소리: 스위치를 켜면 소리가 남")
         sleep(2)
-        _ = gone(text("맞추는 중"), 10)
+        _ = gone(text("동기화하는 중"), 10)
         shot("sound-listen")
         oneLine("소리(듣기)")
         listen.tap()
@@ -183,14 +183,14 @@ final class CheckTests: XCTestCase {
         check(all.waitForExistence(timeout: 5), "믹서: AirPlay가 끝나면 「모두」가 나옴")
         sleep(1)
         check(value(all) == 56, "믹서: 「모두」는 제 값 56 (보인 값 \(value(all)))")
-        check(!bar.exists && app.buttons["\(master) 스피커로 쓰기"].exists, "믹서: 그 폰은 기기 줄로 돌아옴")
+        check(!bar.exists && app.buttons["\(master), 스피커로 사용"].exists, "믹서: 그 폰은 기기 줄로 돌아옴")
         shot("mixer-all")
         oneLine("믹서(모두)")
     }
 
     func test4MixerSwitch() {
         guard openMixer() else { return }
-        let sw = app.buttons["iPhone SE 스피커로 쓰기"]
+        let sw = app.buttons["iPhone SE, 스피커로 사용"]
         check(sw.exists && sw.value as? String == "끔", "믹서: iPhone SE가 OFF")
         sw.tap()
         check(gone(sw, 1.5), "믹서: 누르면 도는 표시로 바뀜")
@@ -205,10 +205,10 @@ final class CheckTests: XCTestCase {
         check(sw.exists && sw.value as? String == "끔" && !app.sliders["iPhone SE"].exists, "믹서: 끄면 OFF 한 줄로 접힘")
         let mute = app.buttons["\(master) 음소거"]
         mute.tap()
-        check(app.buttons["\(master) 음소거 풀기"].waitForExistence(timeout: 3), "믹서: 음소거됨")
+        check(app.buttons["\(master) 음소거 해제"].waitForExistence(timeout: 3), "믹서: 음소거됨")
         sleep(1)
         shot("mixer-mute")
-        check(!app.buttons["iPhone 13 Pro 스피커로 쓰기"].exists, "믹서: AirPlay로 보내는 기기는 ON/OFF가 없음")
+        check(!app.buttons["iPhone 13 Pro, 스피커로 사용"].exists, "믹서: AirPlay로 보내는 기기는 ON/OFF가 없음")
     }
 
     func test5Player() {
@@ -395,7 +395,7 @@ final class CheckTests: XCTestCase {
         }
         walk(screen)
         check(!texts.isEmpty, "\(place): 화면에서 글을 읽음")
-        let tiles = ["노트북 확장 화면", "파일 보내기", "클립보드 보내기"]
+        let tiles = ["확장 화면", "파일 보내기", "클립보드 보내기"]
         let folded = texts.filter { s, f in
             let row = rows.contains { abs($0.minY - f.minY) < 1 && abs($0.height - f.height) < 1 }
             return s.count <= 24 && !s.contains(",") && !s.hasSuffix("요") && !s.hasSuffix(".") && f.height > (tiles.contains(s) ? 95 : row ? 64 : 34)
