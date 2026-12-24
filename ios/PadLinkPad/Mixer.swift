@@ -43,6 +43,7 @@ final class LaptopMixer: ObservableObject {
     }
 
     private func refresh() async {
+        guard UIApplication.shared.applicationState != .background else { return }
         if dragging == nil && !sending && pending.isEmpty { await ask("MIX GET") }
     }
 

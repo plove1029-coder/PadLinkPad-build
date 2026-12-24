@@ -29,6 +29,7 @@ final class Link: NSObject, ObservableObject {
     @Published var wifi = LanReach.unknown
     @Published var wifiStop: LanReach?
     @Published var infoOld = false
+    @Published private(set) var reconnecting = false
     @Published var hidOk = true
     @Published var laptopKnown = LanClient.shared.ready
     private var probing = false
@@ -170,6 +171,8 @@ final class Link: NSObject, ObservableObject {
     }
 
     func reconnect() {
+        reconnecting = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.reconnecting = false }
         refusedBle = []
         if lanMode {
             wifiStop = nil
@@ -370,22 +373,27 @@ final class Link: NSObject, ObservableObject {
         } while off < data.count
     }
 
-    func sendPasteboardNow() {
+    func sendPasteboardNow() -> Bool {
         if let m = pasteboardMedia() {
             lastChange = UIPasteboard.general.changeCount
             sendPasteboardMedia(m)
-            return
+            return false
         }
         if UIPasteboard.general.hasImages {
             lastChange = UIPasteboard.general.changeCount
             sendPasteboardImage(background: false)
-            return
+            return false
         }
-        guard let s = UIPasteboard.general.string, !s.isEmpty else { log("\(me) 클립보드에 글이 없음"); return }
+        guard let s = UIPasteboard.general.string, !s.isEmpty else {
+            log("\(me) 클립보드에 글이 없음")
+            if !UIPasteboard.general.hasStrings { activity("클립보드에 보낼 내용이 없어요", error: true, text: true) }
+            return false
+        }
         lastChange = UIPasteboard.general.changeCount
         send(type: Self.typeClipboard, text: s)
         log("\(me) 클립보드 보냄(\(s.count)자)")
         activity("텍스트를 보냈어요 (\(s.count)자)", text: true)
+        return true
     }
 
     private var unlockedAt = Date.distantPast
@@ -742,7 +750,8 @@ final class Link: NSObject, ObservableObject {
                         activity("\(url.lastPathComponent) 파일을 읽지 못해 보내지 못했어요", error: true)
                     }
                 } else {
-                    activity(Self.failText("\(url.lastPathComponent) 파일을 보내지 못했어요", error), error: true)
+                    let name = url.lastPathComponent
+                    activity(SendBox.refusedText(name, error) ?? Self.failText("\(name) 파일을 보내지 못했어요", error), error: true)
                 }
             }
             await bt.end()

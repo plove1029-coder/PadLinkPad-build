@@ -175,6 +175,7 @@ struct StatusHeader: View {
     var detail = ""
     var spinner = false
     var actionTitle: String?
+    var actionBusy = false
     var action: () -> Void = {}
     var titleTrailing = ""
     var expanded: Bool?
@@ -206,7 +207,9 @@ struct StatusHeader: View {
             }
             }
             if let a = actionTitle {
-                Button(a, action: action)
+                Button(action: action) { Text(a).opacity(actionBusy ? 0 : 1).overlay { if actionBusy { ProgressView() } } }
+                    .disabled(actionBusy)
+                    .accessibilityLabel(actionBusy ? "\(a) 하는 중" : a)
                     .buttonStyle(.borderedProminent)
                     .controlSize(.large)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -293,11 +296,18 @@ struct HomeNotices: View {
 struct SendTiles: View {
     @Binding var picking: Bool
     let link: Link
+    @State private var sent = false
     var body: some View {
         AdaptiveStack(spacing: UI.edge) {
             ActionTile(title: "파일 보내기", symbol: "square.and.arrow.up") { picking = true }
-            ActionTile(title: "클립보드 보내기", symbol: "doc.on.clipboard") { link.sendPasteboardNow() }
+            ActionTile(title: "클립보드 보내기", symbol: sent ? "checkmark" : "doc.on.clipboard") { sendClipboard() }
         }
+    }
+
+    private func sendClipboard() {
+        guard link.sendPasteboardNow() else { return }
+        sent = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { sent = false }
     }
 }
 

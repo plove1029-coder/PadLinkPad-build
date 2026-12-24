@@ -73,11 +73,19 @@ final class ScreenReceiver: ObservableObject {
     private var wantRunning = false
     private var retries = 0
     private static let maxRetries = 5
+    private var trouble: String?
 
     func start() {
         wantRunning = true
         retries = 0
+        trouble = nil
         connect()
+    }
+
+    private static func findTrouble() -> String? {
+        let r = LanClient.shared.reach
+        if r == .routerBlocked, Link.shared?.connected != true { return nil }
+        return r.advice
     }
 
     private func connect() {
@@ -90,7 +98,7 @@ final class ScreenReceiver: ObservableObject {
         reset()
         feedLock.unlock()
         running = true
-        status = retries > 0 ? "다시 연결하는 중 (\(retries)/\(Self.maxRetries))" : "노트북에서 PadLink가 켜져 있는지, 같은 Wi-Fi인지 확인해 주세요"
+        status = retries > 0 ? trouble ?? "다시 연결하는 중 (\(retries)/\(Self.maxRetries))" : "노트북에서 PadLink가 켜져 있는지, 같은 Wi-Fi인지 확인해 주세요"
         event("확장 화면 시작 요청(\(w)x\(h))")
         task = Task { [weak self] in
             do {
@@ -101,8 +109,7 @@ final class ScreenReceiver: ObservableObject {
             } catch is CancellationError {
                 await self?.ended(gen, nil)
             } catch {
-                log("확장 화면 못 받음: \(error.localizedDescription)")
-                await self?.ended(gen, "확장 화면에 연결할 수 없어요. 다시 시도해 주세요")
+                await self?.ended(gen, "확장 화면에 연결할 수 없어요. 다시 시도해 주세요", cause: error.localizedDescription)
             }
         }
     }
@@ -187,7 +194,7 @@ final class ScreenReceiver: ObservableObject {
         playing = false
     }
 
-    @MainActor private func ended(_ gen: Int, _ why: String?) {
+    @MainActor private func ended(_ gen: Int, _ why: String?, cause: String? = nil) {
         guard gen == generation else { return }
         audio.stop()
         sendRaw = nil
@@ -195,11 +202,12 @@ final class ScreenReceiver: ObservableObject {
         soundTask?.cancel(); soundTask = nil
         task = nil
         playing = false
-        if let why { event("확장 화면: \(why)") }
+        if let why { event("확장 화면: \(cause ?? why)") }
+        trouble = cause == nil ? nil : Self.findTrouble()
         if wantRunning, why != nil, retries < Self.maxRetries {
             retries += 1
             let wait = Double(min(1 << (retries - 1), 8))
-            status = "다시 연결하는 중 (\(retries)/\(Self.maxRetries))"
+            status = trouble ?? "다시 연결하는 중 (\(retries)/\(Self.maxRetries))"
             DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
                 guard let self, self.wantRunning, self.task == nil else { return }
                 self.connect()
@@ -207,7 +215,7 @@ final class ScreenReceiver: ObservableObject {
             return
         }
         running = false
-        if let why { status = why }
+        if let why { status = trouble ?? why }
     }
 
     private func reset() {

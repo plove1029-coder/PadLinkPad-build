@@ -305,7 +305,7 @@ struct MusicStack<C: View>: View {
 
     private var linked: some View {
         content().musicCloseButton()
-            .background(NavigationLink(destination: Group { if let g = go { MusicWebPage(url: g.url, title: g.title, focus: g.song) } },
+            .background(NavigationLink(destination: Group { if let g = go { MusicWebPage(url: g.url, title: g.title, focus: g.song).id(g.id) } },
                                        isActive: $goOn) { EmptyView() }.hidden())
             .onAppear { take(music.goRequest) }
             .onChange(of: music.goRequest) { take($0) }
@@ -353,6 +353,7 @@ struct MusicRoot: View {
         .onChange(of: music.goRequest) { r in if r != nil, case .nav = pick { pick = .home } }
         .onAppear {
             music.watch(true)
+            music.loadModes()
             if startWithPlayer, !started {
                 started = true
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { open(nil) }
@@ -535,10 +536,13 @@ private struct MusicAccessoryBar: View {
                 .overlay(Image(systemName: "music.note").foregroundStyle(.secondary))
                 .frame(width: art, height: art)
                 .accessibilityHidden(true)
-            Text("재생 중이 아님").font(.subheadline).foregroundStyle(.secondary)
+            Text(idleText).font(.subheadline).foregroundStyle(.secondary)
             Spacer(minLength: 0)
         }
     }
+
+    private var subText: String { music.trouble.isEmpty ? music.now?.artistName ?? "" : music.trouble }
+    private var idleText: String { music.trouble.isEmpty ? "재생 중이 아님" : music.trouble }
 
     private func key(_ symbol: String, _ label: String, size: Font = .body, on: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
@@ -571,7 +575,7 @@ private struct MusicAccessoryBar: View {
                                 Text("로드 중…").font(.subheadline).lineLimit(1)
                             } else {
                                 MarqueeText(text: music.now?.title ?? "", font: .subheadline)
-                                Text(music.now?.artistName ?? "").font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+                                Text(subText).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
                             }
                         }
                         Spacer(minLength: 0)
@@ -612,13 +616,13 @@ private struct MusicAccessoryBar: View {
                 .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 1) {
                     if !hasTrack {
-                        Text("재생 중이 아님").font(Self.appFont(.subheadline, .semibold)).foregroundStyle(.secondary).lineLimit(1)
+                        Text(idleText).font(Self.appFont(.subheadline, .semibold)).foregroundStyle(.secondary).lineLimit(1)
                     } else if music.loadingPlay {
                         Text("로드 중…").font(Self.appFont(.subheadline, .semibold)).lineLimit(1)
                     } else {
                         MarqueeText(text: music.now?.title ?? "", font: Self.appFont(.subheadline, .semibold))
                             .id(inline)
-                        Text(music.now?.artistName ?? "").font(Self.appFont(.caption1, .regular)).foregroundStyle(.secondary).lineLimit(1)
+                        Text(subText).font(Self.appFont(.caption1, .regular)).foregroundStyle(.secondary).lineLimit(1)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -708,7 +712,7 @@ struct MusicHomeTab: View {
             MusicShelfTitle(title: "최근 재생한 음악")
             MusicHScroll {
                 ForEach(recent) { it in
-                    Button { music.playHistory(it) } label: {
+                    Button { music.playHistory(it, home: true) } label: {
                         MusicCardLabel(title: it.t, sub: it.s, explicit: it.e == true, round: false, width: MusicMetrics.card(wide)) {
                             ZStack {
                                 Color(.tertiarySystemFill)
@@ -724,7 +728,8 @@ struct MusicHomeTab: View {
     }
 
     @MainActor private func load(fresh: Bool = false) async {
-        guard !loading else { return }
+        while loading, !fresh, !Task.isCancelled { try? await Task.sleep(nanoseconds: 100_000_000) }
+        guard !loading, !Task.isCancelled else { return }
         loading = store.home == nil
         problem = ""
         defer { loading = false }
@@ -739,7 +744,7 @@ struct MusicHomeTab: View {
             }
         } catch is CancellationError {
         } catch {
-            if store.home == nil { problem = "노트북에 연결할 수 없어요. 같은 Wi-Fi인지 확인해 주세요" }
+            if store.home == nil, !Task.isCancelled { problem = "노트북에 연결할 수 없어요. 같은 Wi-Fi인지 확인해 주세요" }
         }
     }
 }
@@ -1470,9 +1475,10 @@ struct MusicCategoryGrid: View {
         problem = ""
         do {
             let p = try await MusicWebStore.shared.page("/kr/search")
-            if p.ok { items = p.sections?.first { $0.k == "brick" }?.items ?? [] } else { problem = p.note ?? "카테고리를 불러올 수 없어요" }
+            if p.ok { items = p.sections?.first { $0.k == "brick" }?.items ?? [] }
+            if items.isEmpty { problem = p.note ?? "카테고리를 불러올 수 없어요" }
         } catch {
-            problem = "노트북에 연결할 수 없어요"
+            if !Task.isCancelled { problem = "노트북에 연결할 수 없어요" }
         }
     }
 }
@@ -1576,7 +1582,8 @@ struct MusicWebPage: View {
     }
 
     @MainActor private func load(fresh: Bool = false) async {
-        guard !loading, page == nil || fresh else { return }
+        while loading, !fresh, !Task.isCancelled { try? await Task.sleep(nanoseconds: 100_000_000) }
+        guard !loading, page == nil || fresh, !Task.isCancelled else { return }
         loading = true
         problem = ""
         defer { loading = false }
@@ -1584,7 +1591,7 @@ struct MusicWebPage: View {
             let p = try await MusicWebStore.shared.page(url, fresh: fresh)
             if p.ok { page = p } else { problem = p.note ?? "열 수 없어요" }
         } catch {
-            problem = "노트북에 연결할 수 없어요. 같은 Wi-Fi인지 확인해 주세요"
+            if !Task.isCancelled { problem = "노트북에 연결할 수 없어요. 같은 Wi-Fi인지 확인해 주세요" }
         }
     }
 }
@@ -1816,7 +1823,7 @@ struct NowBars: View {
 
     var body: some View {
         if moving && !still {
-            TimelineView(.animation) { tl in
+            TimelineView(.animation(minimumInterval: 1.0 / 30)) { tl in
                 bars(Self.heights(tl.date.timeIntervalSinceReferenceDate))
             }
         } else {

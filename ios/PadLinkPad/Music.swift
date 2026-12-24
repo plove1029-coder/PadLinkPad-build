@@ -84,6 +84,9 @@ final class LaptopMusic: ObservableObject {
 
     @Published private(set) var now: Now?
     @Published private(set) var note = ""
+    @Published private(set) var nowFails = 0
+    var lost: Bool { now == nil && nowFails >= 3 }
+    var trouble: String { !note.isEmpty ? note : lost ? "노트북에 연결할 수 없어요" : "" }
     @Published private(set) var loadingPlay = false
     @Published var failure: String?
     @Published var nav: [NavItem] = []
@@ -122,8 +125,9 @@ final class LaptopMusic: ObservableObject {
                 if !refreshSoon {
                     refreshSoon = true
                     DispatchQueue.main.asyncAfter(deadline: .now() + (late ? 1.2 : 0.4)) { [weak self] in
-                        self?.refreshSoon = false
-                        self?.refresh()
+                        guard let self else { return }
+                        self.refreshSoon = false
+                        if self.needsNow { self.refresh() }
                     }
                 }
             }
@@ -163,7 +167,7 @@ final class LaptopMusic: ObservableObject {
                     self.setNow(n, jump: true)
                 } else {
                     self.nowAt = Date()
-                    if n?.ok == false { self.show(n?.note ?? "재생 위치를 옮길 수 없어요") }
+                    self.show(n == nil ? "노트북에 연결할 수 없어요" : n?.note ?? "재생 위치를 옮길 수 없어요")
                 }
             }
         }
@@ -216,10 +220,8 @@ final class LaptopMusic: ObservableObject {
         if let m = m, m.ok {
             knownShuffle = m.shuffle ?? false
             knownRepeat = m.`repeat` ?? "off"
-        } else if let n = m?.note {
-            show(n)
         } else if pressed {
-            show("노트북에 연결할 수 없어요")
+            show(m?.note ?? "노트북에 연결할 수 없어요")
         }
         guard latest, pressed || m?.ok == true else { return }
         shuffle = knownShuffle
@@ -245,9 +247,17 @@ final class LaptopMusic: ObservableObject {
         loadModes("REPEAT")
     }
 
-    func loadLyrics() {
+    var lyricsToShare: LyricShare? {
+        guard lyricsKey == songKey, !lyrics.isEmpty else { return nil }
+        return LyricShare(lines: lyrics, title: now?.title ?? "", artist: now?.artistName ?? "")
+    }
+
+    private var lyricsTries = 0
+
+    func loadLyrics(again: Bool = false) {
         let key = songKey
         guard key != lyricsKey else { return }
+        if !again { lyricsTries = 0 }
         lyricsKey = key
         lyrics = []
         lyricsTimes = []
@@ -261,6 +271,14 @@ final class LaptopMusic: ObservableObject {
                 if let t = l?.times, t.count == self.lyrics.count {
                     self.lyricsTimes = t
                     if let w = l?.words, w.count == t.count { self.lyricsWords = w }
+                }
+                if l == nil, self.lyricsTries < 3 {
+                    self.lyricsKey = ""
+                    self.lyricsTries += 1
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                        if self.lyricsKey.isEmpty, self.songKey == key { self.loadLyrics(again: true) }
+                    }
+                    return
                 }
                 self.lyricsNote = self.lyrics.isEmpty ? (l?.note ?? "가사를 받지 못했어요") : ""
                 if l == nil || l?.ok == false { self.lyricsKey = "" }
@@ -292,6 +310,7 @@ final class LaptopMusic: ObservableObject {
     @Published private(set) var autoBusy = false
     @Published private(set) var queue: [Item] = []
     @Published private(set) var queueNote = ""
+    @Published private(set) var queueFail = ""
     @Published private(set) var queueLoading = false
     @Published private(set) var queueBusy: Int?
     private var queueSeq = 0
@@ -301,15 +320,16 @@ final class LaptopMusic: ObservableObject {
     func loadQueue(keepNote: Bool = false) {
         queueLoading = true
         if queue.isEmpty { queueNote = "" }
+        if !keepNote { queueFail = "" }
         queueDebounce?.cancel()
         queueDebounce = Task { @MainActor in
             try? await Task.sleep(nanoseconds: 300_000_000)
             guard !Task.isCancelled else { return }
-            self.fetchQueue(keepNote: keepNote)
+            self.fetchQueue()
         }
     }
 
-    private func fetchQueue(keepNote: Bool) {
+    private func fetchQueue() {
         queueSeq += 1
         let seq = queueSeq
         Task {
@@ -326,22 +346,31 @@ final class LaptopMusic: ObservableObject {
                         self.againTries += 1
                         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self.loadQueue(keepNote: true) }
                     } else if r.again != true { self.againTries = 0 }
-                    self.queueNote = self.queue.isEmpty ? (r.note ?? "대기 목록이 비어 있어요") : (keepNote ? self.queueNote : "")
+                    self.queueNote = self.queue.isEmpty ? (r.note ?? "대기 목록이 비어 있어요") : ""
+                    if self.fetchFailed { self.failQueue("") }
                 } else {
-                    self.queueNote = r?.note ?? "노트북에 연결할 수 없어요"
+                    self.failQueue(r?.note)
+                    self.fetchFailed = true
                 }
             }
         }
     }
 
+    private var fetchFailed = false
+    private func failQueue(_ why: String?) {
+        queueFail = why ?? "노트북에 연결할 수 없어요"
+        fetchFailed = false
+    }
+
     func toggleAuto() {
         guard !autoBusy else { return }
         autoBusy = true
+        queueFail = ""
         Task {
             let r = try? await call("AUTOPLAY", AutoReply.self)
             await MainActor.run {
                 self.autoBusy = false
-                if r?.ok == true { self.queueAuto = r?.auto; self.autoLater = r?.later == true } else { self.queueNote = r?.note ?? "노트북에 연결할 수 없어요" }
+                if r?.ok == true { self.queueAuto = r?.auto; self.autoLater = r?.later == true } else { self.failQueue(r?.note) }
             }
             refresh()
             await MainActor.run { self.loadQueue(keepNote: true) }
@@ -351,12 +380,12 @@ final class LaptopMusic: ObservableObject {
     func playQueue(_ item: Item) {
         guard queueBusy == nil else { return }
         queueBusy = item.i
-        queueNote = ""
+        queueFail = ""
         Task {
             let r = try? await call("QPLAY \(item.i) \(item.hint)", Page.self)
             await MainActor.run {
                 self.queueBusy = nil
-                if r?.ok != true { self.queueNote = r?.note ?? "노트북에 연결할 수 없어요" }
+                if r?.ok != true { self.failQueue(r?.note) }
             }
             refresh()
             await MainActor.run { self.loadQueue(keepNote: true) }
@@ -373,23 +402,32 @@ final class LaptopMusic: ObservableObject {
         }
     }
 
+    @Published private(set) var historyClearing = false
+
     func clearHistory() {
+        guard !historyClearing else { return }
+        historyClearing = true
+        queueFail = ""
         Task {
             let r = try? await call("HCLEAR", AutoReply.self)
             await MainActor.run {
-                if r?.ok == true { self.history = [] } else { self.queueNote = r?.note ?? "노트북에 연결할 수 없어요" }
+                self.historyClearing = false
+                if r?.ok == true { self.history = [] } else { self.failQueue(r?.note) }
             }
         }
     }
 
-    func playHistory(_ item: Item) {
+    func playHistory(_ item: Item, home: Bool = false) {
         guard historyBusy == nil else { return }
         historyBusy = item.i
+        queueFail = ""
         Task {
             let r = try? await call("HPLAY \(item.i) \(item.hint)", Page.self)
             await MainActor.run {
                 self.historyBusy = nil
-                if r?.ok != true { self.queueNote = r?.note ?? "노트북에 연결할 수 없어요" }
+                if r?.ok != true {
+                    if home { self.failure = r?.note ?? "노트북에 연결할 수 없어요" } else { self.failQueue(r?.note) }
+                }
             }
             refresh()
             await MainActor.run { self.loadQueue(keepNote: true); self.loadHistory() }
@@ -407,9 +445,11 @@ final class LaptopMusic: ObservableObject {
     var favorite: Bool { favs[now?.title ?? ""] ?? false }
 
     func act(_ what: String) async -> ActReply? {
-        let cmd: String = await MainActor.run { what == "fav" ? "fav \(self.favorite ? "off" : "on")" : what }
+        let (cmd, song): (String, String?) = await MainActor.run {
+            (what == "fav" ? "fav \(self.favorite ? "off" : "on")" : what, self.now?.title)
+        }
         let r = try? await call("ACT \(cmd)", ActReply.self)
-        if what == "fav", let f = r?.fav, let t = now?.title { await MainActor.run { self.favs[t] = f } }
+        if what == "fav", let f = r?.fav, let t = song { await MainActor.run { self.favs[t] = f } }
         if what == "station" { refresh(); await MainActor.run { self.loadQueue(keepNote: true) } }
         return r
     }
@@ -513,7 +553,17 @@ final class LaptopMusic: ObservableObject {
         return try JSONDecoder().decode(T.self, from: d)
     }
 
+    private var needsNow: Bool { nowPlayingOn || UIApplication.shared.applicationState != .background }
+    private var foreground: NSObjectProtocol?
+
     func watch(_ on: Bool) {
+        if foreground == nil {
+            foreground = NotificationCenter.default.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
+                guard let self, self.timer != nil else { return }
+                self.nextNow = .distantPast
+                self.refresh()
+            }
+        }
         watchers = max(0, watchers + (on ? 1 : -1))
         if watchers > 0, timer == nil {
             nowFails = 0; nextNow = .distantPast
@@ -525,13 +575,13 @@ final class LaptopMusic: ObservableObject {
         }
     }
 
-    private var nowFails = 0
     private var nextNow = Date.distantPast
     private var nowBusy = false
 
     private var askedAt = Date.distantPast
 
     private func tick() {
+        guard needsNow else { return }
         let ending = now?.state == "playing" && (now?.dur ?? 0) > 0 && position(at: Date()) >= (now?.dur ?? 0) - 0.5
         let gap = ending ? 1.0 : lyricsOpen && now?.state == "playing" ? 2.0 : 4.0
         guard !nowBusy, Date() >= nextNow, Date().timeIntervalSince(askedAt) >= gap - 0.05 else { return }
@@ -559,7 +609,7 @@ final class LaptopMusic: ObservableObject {
                     self.nextNow = Date().addingTimeInterval(min(4 * pow(2, Double(self.nowFails)), 60))
                     if self.nowFails < 3, self.now != nil { return true }
                 } else {
-                    self.nowFails = 0
+                    if self.nowFails != 0 { self.nowFails = 0 }
                     self.nextNow = .distantPast
                 }
                 self.lastRtt = Int(rtt * 1000)
@@ -625,7 +675,7 @@ final class LaptopMusic: ObservableObject {
         Task {
             do {
                 let r = try await call("LINK \(Self.b64(link))\(next ? " next" : "")", Page.self)
-                await MainActor.run { self.show(r.ok ? "" : r.note ?? "재생할 수 없어요") }
+                await MainActor.run { self.show(r.ok ? "" : r.note ?? (next ? Self.cannotQueue : "재생할 수 없어요")) }
             } catch {
                 await MainActor.run { self.show("노트북에 연결할 수 없어요") }
             }
@@ -656,8 +706,10 @@ final class LaptopMusic: ObservableObject {
 
     func play(ctx: String, item: Item, how: PlayHow) {
         if how != .now { toastQueued(how == .next) }
-        request("PLAY \(ctx) \(item.i) \(how.rawValue) \(item.hint)", loading: how == .now, fail: "재생할 수 없어요")
+        request("PLAY \(ctx) \(item.i) \(how.rawValue) \(item.hint)", loading: how == .now, fail: how == .now ? "재생할 수 없어요" : Self.cannotQueue)
     }
+
+    private static let cannotQueue = "대기 목록에 추가할 수 없어요"
 
     func playAll(ctx: String, shuffle: Bool) {
         request("ALL \(ctx) \(shuffle ? "shuffle" : "play")", loading: true, fail: "재생할 수 없어요")
@@ -665,12 +717,14 @@ final class LaptopMusic: ObservableObject {
 
     func queueAll(ctx: String, next: Bool) {
         toastQueued(next)
-        request("ALL \(ctx) \(next ? "next" : "last")", loading: false, fail: "재생할 수 없어요")
+        request("ALL \(ctx) \(next ? "next" : "last")", loading: false, fail: Self.cannotQueue)
     }
 
     func playLink(_ url: String, how: String = "now") {
-        if how == "next" || how == "last" { toastQueued(how == "next") }
-        request("LINK \(Self.b64(url))\(how == "now" ? "" : " \(how)")", loading: how == "now" || how == "shuffle" || how == "station", fail: "재생할 수 없어요")
+        let queued = how == "next" || how == "last"
+        if queued { toastQueued(how == "next") }
+        request("LINK \(Self.b64(url))\(how == "now" ? "" : " \(how)")", loading: how == "now" || how == "shuffle" || how == "station",
+                fail: queued ? Self.cannotQueue : "재생할 수 없어요")
     }
 
     func homePlay(_ key: String) {
@@ -766,7 +820,7 @@ struct MusicCard: View {
     @State private var showAbout = false
 
     private var state: String { music.now?.state ?? "none" }
-    private var hasTrack: Bool { state == "playing" || state == "paused" }
+    private var hasTrack: Bool { state == "playing" || state == "paused" || music.loadingPlay }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -813,9 +867,11 @@ struct MusicCard: View {
     }
 
     private var emptyRow: some View {
-        HStack(spacing: UI.gap) {
-            RowIcon(symbol: "music.note.list", busy: music.now == nil)
-            Text(music.now == nil ? "불러오는 중이에요" : "재생 중이 아님").font(.body)
+        let stuck = music.lost || (!enabled && music.now == nil && music.nowFails > 0)
+        let waiting = music.now == nil && !stuck
+        return HStack(spacing: UI.gap) {
+            RowIcon(symbol: "music.note.list", busy: waiting)
+            Text(stuck ? "노트북에 연결할 수 없어요" : waiting ? "불러오는 중이에요" : "재생 중이 아님").font(.body)
         }
         .accessibilityElement(children: .combine)
     }
@@ -828,7 +884,7 @@ struct NowPlayingRow: View {
     let open: () -> Void
 
     private var playing: Bool { music.now?.state == "playing" }
-    private var artist: String { music.now?.artistName ?? "" }
+    private var artist: String { !card && !music.trouble.isEmpty ? music.trouble : music.now?.artistName ?? "" }
     private var titleFont: Font { card ? .body : .subheadline.weight(.semibold) }
 
     private func key(_ symbol: String) -> some View {
@@ -910,6 +966,23 @@ struct RiseIn: ViewModifier {
     }
 }
 
+private struct RaiseToListen: ViewModifier {
+    @ObservedObject private var speaker = Speaker.shared
+    let wake: () -> Void
+
+    init(wake: @escaping () -> Void) { self.wake = wake }
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear {
+                SystemVolume.shared.onRaise = wake
+                if !speaker.on { SystemVolume.shared.armButtons() }
+            }
+            .onChange(of: speaker.on) { on in if on { SystemVolume.shared.disarm() } else { SystemVolume.shared.armButtons() } }
+            .onDisappear { SystemVolume.shared.disarm(); SystemVolume.shared.onRaise = nil }
+    }
+}
+
 struct MusicPlayer: View {
     @ObservedObject var music = LaptopMusic.shared
     @ObservedObject var speaker = Speaker.shared
@@ -930,7 +1003,7 @@ struct MusicPlayer: View {
         hideToken += 1
         let k = hideToken
         DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
-            guard k == hideToken, lyricsOn, scrub == nil, shownPlaying, hideAllowed else { return }
+            guard k == hideToken, lyricsOn, scrub == nil, shownPlaying, hideAllowed, !UIAccessibility.isVoiceOverRunning else { return }
             withAnimation(.easeInOut(duration: 0.45)) { controlsHidden = true }
         }
     }
@@ -1021,13 +1094,14 @@ struct MusicPlayer: View {
             music.watch(true)
             music.loadModes()
             switch Self.startPane {
-            case "lyrics": showLyrics = true
-            case "queue": showQueue = true
+            case "lyrics": showLyrics = true; music.loadLyrics()
+            case "queue": showQueue = true; music.loadQueue()
             default: break
             }
             Self.startPane = nil
         }
         .onDisappear { music.watch(false) }
+        .modifier(RaiseToListen(wake: wakeSpeaker))
         .onChange(of: playing) { p in
             if tapPlaying == p { tapPlaying = nil }
             if !p { revealControls(schedule: false) } else if lyricsOn { scheduleHide() }
@@ -1036,6 +1110,7 @@ struct MusicPlayer: View {
             if on { scheduleHide() } else { hideToken += 1; controlsHidden = false }
         }
         .onChange(of: music.now?.title) { _ in
+            scrub = nil
             music.forgetNoLyrics()
             if showLyrics { music.loadLyrics() }
             if showQueue { music.loadQueue() }
@@ -1188,6 +1263,15 @@ struct MusicPlayer: View {
     }
 
     private var padQueue: some View {
+        VStack(spacing: 0) {
+            if !music.queueFail.isEmpty && (!queueBlank || music.repeatMode == "one") {
+                queueFailLine(.leading).padding(.bottom, 10)
+            }
+            padQueueList
+        }
+    }
+
+    private var padQueueList: some View {
         let (mine, auto) = queueParts
         let one = music.repeatMode == "one"
         let rows = !one && (!mine.isEmpty || !auto.isEmpty)
@@ -1317,8 +1401,12 @@ struct MusicPlayer: View {
         HStack {
             Text("기록").font(.headline).accessibilityAddTraits(.isHeader)
             Spacer()
-            Button("지우기") { music.clearHistory() }
-                .font(.body).foregroundStyle(.secondary).buttonStyle(.plain)
+            if music.historyClearing {
+                ProgressView().accessibilityLabel("기록을 지우는 중이에요")
+            } else {
+                Button("지우기") { music.clearHistory() }
+                    .font(.body).foregroundStyle(.secondary).buttonStyle(.plain)
+            }
         }
         .frame(minHeight: 37)
     }
@@ -1344,6 +1432,8 @@ struct MusicPlayer: View {
                 Text("불러오는 중이에요").font(.subheadline).foregroundStyle(.secondary)
             }
             .accessibilityElement(children: .combine)
+        } else if !music.queueFail.isEmpty && queueBlank {
+            Text(music.queueFail).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
         } else if !music.queueNote.isEmpty && music.queueAuto != false {
             Text(music.queueNote).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
         } else if music.queueAuto == true {
@@ -1352,6 +1442,15 @@ struct MusicPlayer: View {
             (Text("음악을 계속 재생하려면 ") + Text(Image(systemName: "infinity")) + Text(" 자동 재생을 켜세요"))
                 .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
         }
+    }
+
+    private var queueBlank: Bool {
+        let (mine, auto) = queueParts
+        return mine.isEmpty && auto.isEmpty
+    }
+
+    private func queueFailLine(_ side: Alignment) -> some View {
+        Text(music.queueFail).font(.footnote).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: side)
     }
 
     private var autoLaterNote: String? {
@@ -1467,6 +1566,7 @@ struct MusicPlayer: View {
             if let note = autoLaterNote {
                 Text(note).font(.footnote).foregroundStyle(.secondary).frame(maxWidth: .infinity)
             }
+            if !music.queueFail.isEmpty && !emptyOff { queueFailLine(.center) }
             if emptyOff {
                 GeometryReader { g in
                     queueMessage.frame(maxWidth: .infinity).position(x: g.size.width / 2, y: g.size.height * 0.3)
@@ -1804,7 +1904,7 @@ struct MusicPlayer: View {
     @State private var actBusy: String?
     @State private var actNote = ""
     @State private var shareURL: URL?
-    @State private var lyricShare = false
+    @State private var lyricShare: LyricShare?
 
     private var titleActions: some View {
         let fav = music.favorite
@@ -1837,8 +1937,8 @@ struct MusicPlayer: View {
                         Label { Text("아티스트로 이동"); Text(who) } icon: { Image(systemName: "music.mic") }
                     }
                 }
-                if !music.lyrics.isEmpty {
-                    Button { lyricShare = true } label: { Label("가사 공유", systemImage: "quote.bubble") }
+                if music.lyricsToShare != nil {
+                    Button { lyricShare = music.lyricsToShare } label: { Label("가사 공유", systemImage: "quote.bubble") }
                 }
                 Button { act("less") } label: { Label("제안 줄이기", systemImage: "hand.thumbsdown") }
                 sleepMenu
@@ -1857,14 +1957,15 @@ struct MusicPlayer: View {
         }
         .foregroundStyle(.primary)
         .overlay(alignment: .bottomTrailing) {
-            if !actNote.isEmpty {
-                Text(actNote).font(.footnote).foregroundStyle(.secondary).fixedSize().offset(y: 18).transition(.opacity)
+            let why = actNote.isEmpty ? music.trouble : actNote
+            if !why.isEmpty {
+                Text(why).font(.footnote).foregroundStyle(.secondary).fixedSize().offset(y: 18).transition(.opacity)
             }
         }
         .sheet(item: Binding(get: { shareURL.map { ShareItem(url: $0) } }, set: { if $0 == nil { shareURL = nil } })) { s in
             ShareSheet(items: [s.url])
         }
-        .sheet(isPresented: $lyricShare) { LyricSharePicker() }
+        .sheet(item: $lyricShare) { LyricSharePicker(share: $0) }
     }
 
     private func act(_ what: String) {
@@ -1948,11 +2049,11 @@ struct MusicPlayer: View {
                     .frame(maxHeight: .infinity)
                     .contentShape(Rectangle())
                     .gesture(DragGesture(minimumDistance: 0)
-                        .onChanged { v in PullToClose.onBar = true; if dur > 0 { scrub = Double(min(max(v.location.x / w, 0), 1)) * dur } }
-                        .onEnded { _ in
-                            if let s = scrub { music.seek(s) }
-                            scrub = nil
-                        })
+                        .onChanged { v in
+                            PullToClose.onBar = true
+                            drag(to: Double(min(max(v.location.x / w, 0), 1)) * dur, from: v.startLocation)
+                        }
+                        .onEnded { _ in letGo() })
                 }
                 .frame(height: 24)
                 HStack {
@@ -1974,6 +2075,21 @@ struct MusicPlayer: View {
                 music.seek(min(max(pos + (d == .increment ? 10 : -10), 0), dur))
             }
         }
+    }
+
+    @State private var scrubFrom: CGPoint?
+    @State private var scrubSong: String?
+
+    private func drag(to sec: Double, from start: CGPoint) {
+        if scrubFrom != start { scrubFrom = start; scrubSong = music.now?.title }
+        guard (music.now?.dur ?? 0) > 0, scrubSong == music.now?.title else { return }
+        scrub = sec
+    }
+
+    private func letGo() {
+        if let s = scrub, scrubSong == music.now?.title { music.seek(s) }
+        scrub = nil
+        scrubFrom = nil
     }
 
     static func time(_ s: Double) -> String {
@@ -2012,12 +2128,6 @@ struct MusicPlayer: View {
             VolumeBar(muted: off, wake: wakeSpeaker).frame(height: 24)
             Image(systemName: "speaker.wave.3.fill").font(speakerFont).foregroundStyle(.secondary).accessibilityHidden(true)
         }
-        .onAppear {
-            SystemVolume.shared.onRaise = { wakeSpeaker() }
-            if off { SystemVolume.shared.armButtons() }
-        }
-        .onChange(of: speaker.on) { on in if on { SystemVolume.shared.disarm() } else { SystemVolume.shared.armButtons() } }
-        .onDisappear { SystemVolume.shared.disarm(); SystemVolume.shared.onRaise = nil }
     }
 
     private func wakeSpeaker() {
@@ -2685,6 +2795,7 @@ struct MusicBrowser: View {
     @State private var result: LaptopMusic.Page?
     @State private var loading = false
     @State private var problem = ""
+    @State private var searchSeq = 0
     @State private var searched = ""
     @AppStorage("musicRecentPicks") private var recentData = ""
     private var recent: [RecentPick] { (try? JSONDecoder().decode([RecentPick].self, from: Data(recentData.utf8))) ?? [] }
@@ -2957,7 +3068,13 @@ struct MusicBrowser: View {
         .navigationTitle(wide ? "" : "검색")
         .musicTabTitle(!wide, title: "검색")
         .onChange(of: query) { q in
-            if q.isEmpty { result = nil; problem = ""; if lib { Task { @MainActor in await loadNav() } } }
+            guard q.isEmpty else { return }
+            searchSeq += 1
+            pending = nil
+            loading = false
+            result = nil
+            problem = ""
+            if lib { Task { @MainActor in await loadNav() } }
         }
         .onChange(of: lib) { on in
             if !query.isEmpty { search() } else if on { Task { @MainActor in await loadNav() } }
@@ -3010,15 +3127,21 @@ struct MusicBrowser: View {
         guard !q.isEmpty else { return }
         problem = ""
         loading = true
+        searchSeq += 1
+        let seq = searchSeq
         Task {
             do {
                 let r = try await music.call("SEARCH \(LaptopMusic.b64(q)) \(lib ? "lib" : "cat")", LaptopMusic.Page.self)
                 await MainActor.run {
+                    guard seq == searchSeq else { return }
                     loading = false
                     if r.ok { result = r; tab = nil; searched = q; resolvePending(r) } else { pending = nil; problem = r.note ?? "찾을 수 없어요" }
                 }
             } catch {
-                await MainActor.run { loading = false; pending = nil; problem = "노트북에 연결할 수 없어요. 같은 Wi-Fi인지 확인해 주세요" }
+                await MainActor.run {
+                    guard seq == searchSeq else { return }
+                    loading = false; pending = nil; problem = "노트북에 연결할 수 없어요. 같은 Wi-Fi인지 확인해 주세요"
+                }
             }
         }
     }
@@ -3212,8 +3335,10 @@ struct MusicPageView: View {
     }
 
     private func load() async {
-        guard page == nil, !loading else { return }
+        while loading, !Task.isCancelled { try? await Task.sleep(nanoseconds: 100_000_000) }
+        guard page == nil, !Task.isCancelled else { return }
         loading = true
+        problem = ""
         defer { loading = false }
         let cmd: String
         switch source {
@@ -3224,7 +3349,7 @@ struct MusicPageView: View {
             let r = try await music.call(cmd, LaptopMusic.Page.self)
             if r.ok { page = r; items = r.items ?? []; Task { await applyLocal() } } else { problem = r.note ?? "열 수 없어요" }
         } catch {
-            problem = "노트북에 연결할 수 없어요. 같은 Wi-Fi인지 확인해 주세요"
+            if !Task.isCancelled { problem = "노트북에 연결할 수 없어요. 같은 Wi-Fi인지 확인해 주세요" }
         }
         if page?.head != nil { Task { await loadArt() } }
     }
@@ -3381,19 +3506,21 @@ struct SyncedLyrics: View {
             .padding(.horizontal, -Self.bleed)
             .simultaneousGesture(DragGesture(minimumDistance: 8).onChanged { _ in
                 if !scrolling { withAnimation(.easeOut(duration: 0.2)) { scrolling = true } }
-                scrollToken += 1
-            }.onEnded { _ in
-                scrollToken += 1
-                let k = scrollToken
-                DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
-                    guard k == scrollToken else { return }
-                    withAnimation(.easeOut(duration: 0.3)) { scrolling = false }
-                }
-            })
+                stopScrolling(after: 10)
+            }.onEnded { _ in stopScrolling(after: 3) })
         }
         }
         .onAppear { music.lyricsOpen = true }
         .onDisappear { music.lyricsOpen = false }
+    }
+
+    private func stopScrolling(after sec: Double) {
+        scrollToken += 1
+        let k = scrollToken
+        DispatchQueue.main.asyncAfter(deadline: .now() + sec) {
+            guard k == scrollToken else { return }
+            withAnimation(.easeOut(duration: 0.3)) { scrolling = false }
+        }
     }
 
     private func row(_ i: Int, cur: Int, t: Double, box: CGSize, proxy: ScrollViewProxy) -> some View {
@@ -3601,22 +3728,29 @@ struct ShareSheet: UIViewControllerRepresentable {
     func updateUIViewController(_ vc: UIActivityViewController, context: Context) {}
 }
 
+struct LyricShare: Identifiable {
+    let id = UUID()
+    let lines: [String]
+    let title: String
+    let artist: String
+}
+
 struct LyricSharePicker: View {
-    @ObservedObject private var music = LaptopMusic.shared
+    let share: LyricShare
     @Environment(\.dismiss) private var dismiss
     @State private var picked: Set<Int> = []
     @State private var sharing = false
 
     private var text: String {
-        let lines = picked.sorted().compactMap { music.lyrics.indices.contains($0) ? music.lyrics[$0] : nil }
-        let who = [music.now?.title ?? "", music.now?.artistName ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
+        let lines = picked.sorted().compactMap { share.lines.indices.contains($0) ? share.lines[$0] : nil }
+        let who = [share.title, share.artist].filter { !$0.isEmpty }.joined(separator: " · ")
         return lines.joined(separator: "\n") + (who.isEmpty ? "" : "\n\n— \(who)")
     }
 
     var body: some View {
         NavStack {
             List {
-                ForEach(Array(music.lyrics.enumerated()), id: \.offset) { i, line in
+                ForEach(Array(share.lines.enumerated()), id: \.offset) { i, line in
                     if !line.trimmingCharacters(in: .whitespaces).isEmpty {
                         Button {
                             if picked.contains(i) { picked.remove(i) } else if picked.count < 5 { picked.insert(i) }

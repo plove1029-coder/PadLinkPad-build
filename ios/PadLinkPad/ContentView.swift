@@ -134,24 +134,14 @@ struct ContentView: View {
     private var statusHeader: some View {
         let l = look
         return StatusHeader(symbol: l.symbol, color: l.color, title: l.title, detail: l.detail, spinner: l.spinner,
-                            actionTitle: l.action, action: statusAction,
+                            actionTitle: l.action, actionBusy: link.reconnecting && link.phase != .connected, action: statusAction,
                             titleTrailing: link.phase == .connected ? (link.deviceName.isEmpty ? "노트북" : link.deviceName) : "",
                             expanded: link.connected ? showSend : nil)
     }
 
     private var paths: String { "블루투스 · " + (link.wifi == .ok ? "Wi-Fi" : "Wi-Fi 확인 중") }
 
-    private var wifiAdvice: String {
-        switch link.wifi {
-        case .blocked: return "LocalDevVPN을 끄거나 설정 › PadLink › 로컬 네트워크를 켜 주세요"
-        case .routerBlocked: return "공유기가 기기 간 연결을 막고 있어요. 공유기를 다시 시작하거나 iPhone 개인용 핫스팟을 사용해 주세요"
-        case .otherNetwork: return "노트북과 다른 Wi-Fi에 연결되어 있어요. 사진·파일·확장 화면을 쓰려면 같은 Wi-Fi에 연결해 주세요"
-        case .noWifi: return "Wi-Fi가 꺼져 있어요. 사진·파일·확장 화면을 쓰려면 노트북과 같은 Wi-Fi에 연결해 주세요"
-        case .wrongLaptop: return "내 노트북인지 확인할 수 없어 연결하지 않았어요. 다른 Wi-Fi나 iPhone 개인용 핫스팟에 연결해 주세요"
-        case .tlsFailed: return "노트북에 안전하게 연결할 수 없어요. 노트북에서 PadLink를 다시 실행해 주세요"
-        default: return "사진·파일·확장 화면을 쓰려면 노트북과 같은 Wi-Fi에 연결해 주세요"
-        }
-    }
+    private var wifiAdvice: String { link.wifi.advice ?? "사진·파일·확장 화면을 쓰려면 노트북과 같은 Wi-Fi에 연결해 주세요" }
 
 
     private var actions: some View {

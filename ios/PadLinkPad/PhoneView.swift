@@ -113,14 +113,12 @@ struct PhoneView: View {
             StatusHeader(symbol: ok ? "checkmark.circle.fill" : "exclamationmark.circle.fill", color: ok ? .green : .orange,
                          title: ok ? "노트북과 연결됨" : "블루투스로 연결됨",
                          detail: ok ? "Wi-Fi"
-                                    : link.wifiStop == .wrongLaptop ? "내 노트북인지 확인할 수 없어 연결하지 않았어요. 다른 Wi-Fi나 iPhone 개인용 핫스팟에 연결해 주세요"
-                                    : link.wifiStop == .tlsFailed ? "노트북에 안전하게 연결할 수 없어요. 노트북에서 PadLink를 다시 실행해 주세요"
-                                    : "지금은 텍스트만 복사돼요. 사진·파일·소리를 쓰려면 노트북과 같은 Wi-Fi에 연결해 주세요",
+                                    : link.wifiStop?.advice ?? "지금은 텍스트만 복사돼요. 사진·파일·소리를 쓰려면 노트북과 같은 Wi-Fi에 연결해 주세요",
                          titleTrailing: link.deviceName.isEmpty ? "노트북" : link.deviceName, expanded: showSend)
         } else {
             StatusHeader(symbol: "antenna.radiowaves.left.and.right", color: .gray, title: "노트북 찾는 중",
                          detail: "노트북에서 PadLink가 켜져 있는지, 같은 Wi-Fi인지 확인해 주세요. 계속 안 되면 QR 코드를 다시 스캔해 주세요",
-                         spinner: true, actionTitle: "다시 연결") { link.reconnect() }
+                         spinner: true, actionTitle: "다시 연결", actionBusy: link.reconnecting) { link.reconnect() }
         }
     }
 

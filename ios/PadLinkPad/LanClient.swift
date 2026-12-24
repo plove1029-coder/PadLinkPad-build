@@ -4,9 +4,10 @@ import Network
 import Security
 
 enum LanError: Error, LocalizedError {
-    case notReady, unreachable, blocked, refused, noAnswer, closed, timeout, bad, wrongLaptop, tls
+    case notReady, unreachable, blocked, refused, tooBig, noAnswer, closed, timeout, bad, wrongLaptop, tls
     var errorDescription: String? {
         switch self {
+        case .tooBig: return "파일이 너무 커서 노트북이 거절함"
         case .noAnswer: return "연결은 됐는데 노트북이 답 없이 끊음(토큰이 바뀌었을 수 있음)"
         case .tls: return "노트북에는 닿았는데 암호화 연결을 못 엶"
         case .wrongLaptop: return "저장해 둔 노트북과 달라서 붙지 않음(인증서 지문이 다름)"
@@ -38,6 +39,17 @@ extension LanReach {
     }
     var isBad: Bool { diagCode != nil }
     var isStop: Bool { self == .wrongLaptop || self == .tlsFailed }
+    var advice: String? {
+        switch self {
+        case .blocked: return "LocalDevVPN을 끄거나 설정 › PadLink › 로컬 네트워크를 켜 주세요"
+        case .routerBlocked: return "공유기가 기기 간 연결을 막고 있어요. 공유기를 다시 시작하거나 iPhone 개인용 핫스팟을 사용해 주세요"
+        case .otherNetwork: return "노트북과 다른 Wi-Fi에 연결되어 있어요. 사진·파일·확장 화면을 쓰려면 같은 Wi-Fi에 연결해 주세요"
+        case .noWifi: return "Wi-Fi가 꺼져 있어요. 사진·파일·확장 화면을 쓰려면 노트북과 같은 Wi-Fi에 연결해 주세요"
+        case .wrongLaptop: return "내 노트북인지 확인할 수 없어 Wi-Fi로는 연결하지 않았어요. 다른 Wi-Fi나 iPhone 개인용 핫스팟에 연결해 주세요"
+        case .tlsFailed: return "Wi-Fi로는 안전하게 연결할 수 없어요. 노트북에서 PadLink를 다시 실행해 주세요"
+        case .unknown, .checking, .ok, .unreachable: return nil
+        }
+    }
 }
 
 struct LaptopInfo: Equatable {
@@ -85,11 +97,13 @@ final class LanClient {
     var onReach: ((LanReach) -> Void)?
     private let reachLock = NSLock()
     private var reachSeq = 0, reportedSeq = 0
+    private var reached = LanReach.unknown
+    var reach: LanReach { reachLock.lock(); defer { reachLock.unlock() }; return reached }
     private func beginReach() -> Int { reachLock.lock(); defer { reachLock.unlock() }; reachSeq += 1; return reachSeq }
     private func report(_ r: LanReach, _ s: Int) {
         reachLock.lock()
         let fresh = r == .ok || s > reportedSeq
-        if fresh { reportedSeq = max(reportedSeq, s) }
+        if fresh { reportedSeq = max(reportedSeq, s); reached = r }
         reachLock.unlock()
         if fresh { onReach?(r) }
     }
@@ -188,10 +202,18 @@ final class LanClient {
 
     private func ask(_ c: Conn, _ command: String, body: Body, sink: ((Data) throws -> Void)?, sent: ((Int) -> Void)?, watch: LanWatch) async throws -> Int64 {
         try await c.send(Data("PL1 \(token) \(command)\n".utf8))
+        let early = EarlyAnswer()
         func pour(_ url: URL) async throws {
             let h = try FileHandle(forReadingFrom: url)
             defer { try? h.close() }
-            while let d = try h.read(upToCount: 256 * 1024), !d.isEmpty { try await c.send(d); watch.touch(); sent?(d.count) }
+            while !early.came, let d = try h.read(upToCount: 256 * 1024), !d.isEmpty { try await c.send(d); watch.touch(); sent?(d.count) }
+        }
+        var reply: Task<String, Error>?
+        if case .file(_, _) = body {
+            reply = Task {
+                defer { early.set() }
+                return try await c.readLine()
+            }
         }
         switch body {
         case .none: break
@@ -206,9 +228,13 @@ final class LanClient {
         case .file(let url, _): try await pour(url)
         case .files(let urls): for url in urls { try await pour(url) }
         }
-        let line = try await c.readLine()
+        let line: String
+        if let reply { line = try await reply.value } else { line = try await c.readLine() }
         let parts = line.split(separator: " ")
-        guard parts.first == "OK" else { throw LanError.refused }
+        guard parts.first == "OK" else {
+            if parts.count > 1, parts[1] == "big" { throw LanError.tooBig }
+            throw LanError.refused
+        }
         guard parts.count > 1, let n = Int64(parts[1]) else { return 0 }
         try await c.read(count: n) { watch.touch(); try sink?($0) }
         return n
@@ -389,6 +415,13 @@ final class LanClient {
         _ = try await requestOn(c, command, body: .none, sink: { out.append($0) }, sent: nil)
         return (out, Date().timeIntervalSince(t0))
     }
+}
+
+private final class EarlyAnswer: @unchecked Sendable {
+    private let lock = NSLock()
+    private var answered = false
+    var came: Bool { lock.lock(); defer { lock.unlock() }; return answered }
+    func set() { lock.lock(); answered = true; lock.unlock() }
 }
 
 private final class Conn {

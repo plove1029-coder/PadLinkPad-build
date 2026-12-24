@@ -49,7 +49,7 @@ final class SendBox: ObservableObject {
             let bt = await BackgroundTime("공유받은 파일 담기")
             _ = await keep(url, name: name, onFail: { e in
                 let full = (e as? CocoaError)?.code == .fileWriteOutOfSpace
-                activity(full ? "저장 공간이 부족해 파일을 보낼 수 없어요" : "\(name) 파일을 읽을 수 없어요. 다시 공유해 주세요", error: true)
+                activity(full ? "\(Speaker.kind) 저장 공간이 부족해 \(name) 파일을 보낼 수 없어요" : "\(name) 파일을 읽을 수 없어요. 다시 공유해 주세요", error: true)
             })
             if access { url.stopAccessingSecurityScopedResource() }
             await bt.end()
@@ -184,13 +184,19 @@ final class SendBox: ObservableObject {
         await bt.end()
     }
 
+    static func refusedText(_ name: String, _ error: Error) -> String? {
+        if case LanError.refused = error { return "노트북 저장 공간이 부족해 \(name) 파일을 보내지 못했어요" }
+        if case LanError.tooBig = error { return "\(name) 파일은 8GB가 넘어 보낼 수 없어요" }
+        return nil
+    }
+
     private func failedOnce(_ i: Item, _ error: Error) -> (stop: Bool, lost: String?) {
         nowBytes = 0
         guard items.contains(where: { $0.id == i.id }) else { return (false, nil) }
         let why = error.localizedDescription
         if why != lastWhy { event("공유받은 파일 보내기 실패(\(i.name)): \(why)"); lastWhy = why }
         func drop(_ why: String) -> (stop: Bool, lost: String?) { failed[i.id] = why; remove(i); return (false, why) }
-        if case LanError.refused = error { return drop("노트북 저장 공간이 부족해 파일을 보내지 못했어요") }
+        if let refused = Self.refusedText(i.name, error) { return drop(refused) }
         if let e = error as? CocoaError {
             if e.code == .fileReadNoPermission { return (true, nil) }
             return drop("\(i.name) 파일을 읽을 수 없어요. 다시 공유해 주세요")
