@@ -29,6 +29,8 @@ final class LaptopMusic: ObservableObject {
         var lag: Double?
         var fresh: Bool?
         var srv: Double?
+        var sleep: String?
+        var sleepLeft: Double?
         var artistName: String { (artist ?? "").components(separatedBy: " — ").first ?? "" }
         var albumName: String { (artist ?? "").components(separatedBy: " — ").dropFirst().first ?? "" }
     }
@@ -134,6 +136,7 @@ final class LaptopMusic: ObservableObject {
                 slew = 0
             }
         }
+        sleepEnd = Self.sleepDate(n?.sleepLeft, at)
         now = n
         nowAt = at
         updateNowPlaying()
@@ -409,6 +412,35 @@ final class LaptopMusic: ObservableObject {
         if what == "fav", let f = r?.fav, let t = now?.title { await MainActor.run { self.favs[t] = f } }
         if what == "station" { refresh(); await MainActor.run { self.loadQueue(keepNote: true) } }
         return r
+    }
+
+
+
+    private var sleepEnd: Date?
+
+    private static func sleepDate(_ left: Double?, _ at: Date) -> Date? {
+        guard let left = left else { return nil }
+        return at.addingTimeInterval(left)
+    }
+
+    var sleepNote: String? {
+        if now?.sleep == "END" { return "노래 종료 시" }
+        guard let end = sleepEnd else { return nil }
+        let minutes = max(1, Int((end.timeIntervalSinceNow / 60).rounded(.up)))
+        return minutes >= 60 ? "1시간 남음" : "\(minutes)분 남음"
+    }
+
+    struct SleepReply: Decodable { let ok: Bool; let sleep: String?; let sleepLeft: Double?; let note: String? }
+
+    func setSleep(_ what: String) async -> String? {
+        guard let r = try? await call("SLEEP \(what)", SleepReply.self) else { return "노트북에 닿지 않아요" }
+        guard r.ok else { return r.note ?? "못 맞췄어요" }
+        await MainActor.run {
+            self.sleepEnd = Self.sleepDate(r.sleepLeft, Date())
+            self.now?.sleep = r.sleep
+            self.now?.sleepLeft = r.sleepLeft
+        }
+        return nil
     }
 
 
@@ -1803,6 +1835,7 @@ struct MusicPlayer: View {
                     Button { lyricShare = true } label: { Label("가사 공유", systemImage: "quote.bubble") }
                 }
                 Button { act("less") } label: { Label("제안 줄이기", systemImage: "hand.thumbsdown") }
+                sleepMenu
             } label: {
                 ZStack {
                     if actBusy != nil && actBusy != "fav" { ProgressView() }
@@ -1841,9 +1874,47 @@ struct MusicPlayer: View {
                     close(true)
                     return
                 }
-                let note = r?.ok == true ? (r?.note ?? "") : (r?.note ?? "노트북에 닿지 않아요")
-                withAnimation { actNote = note }
-                if !note.isEmpty { DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { withAnimation { if actNote == note { actNote = "" } } } }
+                showActNote(r?.ok == true ? (r?.note ?? "") : (r?.note ?? "노트북에 닿지 않아요"))
+            }
+        }
+    }
+
+    private func showActNote(_ note: String) {
+        withAnimation { actNote = note }
+        if !note.isEmpty { DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { withAnimation { if actNote == note { actNote = "" } } } }
+    }
+
+    @ViewBuilder private var sleepMenu: some View {
+        if music.now?.sleep != nil {
+            Menu {
+                sleepRow("15분", "15")
+                sleepRow("30분", "30")
+                sleepRow("45분", "45")
+                sleepRow("1시간", "60")
+                sleepRow("노래 종료 시", "END")
+                sleepRow("끔", "OFF")
+            } label: {
+                Label {
+                    Text("잠자기 타이머")
+                    if let left = music.sleepNote { Text(left) }
+                } icon: { Image(systemName: "moon.zzz") }
+            }
+        }
+    }
+
+    private func sleepRow(_ name: String, _ what: String) -> some View {
+        Toggle(name, isOn: Binding(
+            get: { (music.now?.sleep ?? "") == (what == "OFF" ? "" : what) },
+            set: { _ in setSleep(what) }))
+    }
+
+    private func setSleep(_ what: String) {
+        actBusy = "sleep"
+        Task {
+            let why = await music.setSleep(what)
+            await MainActor.run {
+                actBusy = nil
+                showActNote(why ?? "")
             }
         }
     }
