@@ -33,6 +33,15 @@ final class LaptopMusic: ObservableObject {
         var sleepLeft: Double?
         var artistName: String { (artist ?? "").components(separatedBy: " — ").first ?? "" }
         var albumName: String { (artist ?? "").components(separatedBy: " — ").dropFirst().first ?? "" }
+
+        static func looksSame(_ a: Now?, _ b: Now?) -> Bool {
+            guard let a = a, let b = b else { return a == nil && b == nil }
+            func minutes(_ n: Now) -> Int? { n.sleepLeft.map { Int(($0 / 60).rounded(.up)) } }
+            guard a.ok == b.ok, a.running == b.running, a.state == b.state, a.note == b.note else { return false }
+            guard a.title == b.title, a.artist == b.artist, a.dur == b.dur, a.lag == b.lag else { return false }
+            guard a.sleep == b.sleep, minutes(a) == minutes(b) else { return false }
+            return a.state == "playing" || a.pos == b.pos
+        }
     }
     struct Item: Decodable, Identifiable, Hashable {
         let i: Int
@@ -82,7 +91,9 @@ final class LaptopMusic: ObservableObject {
         let note: String?
     }
 
-    @Published private(set) var now: Now?
+    private(set) var now: Now? {
+        willSet { if !Now.looksSame(now, newValue) { objectWillChange.send() } }
+    }
     @Published private(set) var note = ""
     @Published private(set) var nowFails = 0
     var lost: Bool { now == nil && nowFails >= 3 }
@@ -141,6 +152,7 @@ final class LaptopMusic: ObservableObject {
             }
         }
         sleepEnd = Self.sleepDate(n?.sleepLeft, at)
+        if jump { objectWillChange.send() }
         now = n
         nowAt = at
         updateNowPlaying()
@@ -152,6 +164,7 @@ final class LaptopMusic: ObservableObject {
 
     func seek(_ sec: Double) {
         let target = max(0, sec.rounded(.down))
+        objectWillChange.send()
         now?.pos = target
         nowAt = Date()
         slew = 0
@@ -519,22 +532,34 @@ final class LaptopMusic: ObservableObject {
         }
         for cmd in [c.playCommand, c.pauseCommand, c.togglePlayPauseCommand, c.nextTrackCommand,
                     c.previousTrackCommand, c.changePlaybackPositionCommand] { cmd.isEnabled = on }
+        npKey = ""
         if !on { MPNowPlayingInfoCenter.default().nowPlayingInfo = nil } else if recent { updateNowPlaying() }
     }
+
+    private var npKey = ""
+    private var npZero = 0.0
+    private var npAt = Date.distantPast
 
     private func updateNowPlaying() {
         guard nowPlayingOn else { return }
         let playing = now?.state == "playing"
         if playing != npPlaying { npPlaying = playing; Speaker.shared.musicPlaying(playing) }
         guard let n = now, n.state == "playing" || n.state == "paused", let title = n.title, !title.isEmpty else {
-            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            if npKey != "없음" { npKey = "없음"; MPNowPlayingInfoCenter.default().nowPlayingInfo = nil }
             return
         }
+        let t = Date()
+        let elapsed = max(0, position(at: t) - (n.lag ?? 0))
+        let cover = art.map { ObjectIdentifier($0).hashValue } ?? 0
+        let key = "\(title)|\(n.artist ?? "")|\(n.dur ?? 0)|\(playing)|\(cover)"
+        let zero = playing ? t.timeIntervalSinceReferenceDate - elapsed : elapsed
+        if key == npKey, abs(zero - npZero) < 0.5, t.timeIntervalSince(npAt) < 30 { return }
+        npKey = key; npZero = zero; npAt = t
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: title,
             MPMediaItemPropertyArtist: n.artistName,
-            MPNowPlayingInfoPropertyElapsedPlaybackTime: max(0, position(at: Date()) - (n.lag ?? 0)),
-            MPNowPlayingInfoPropertyPlaybackRate: n.state == "playing" ? 1.0 : 0.0,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: elapsed,
+            MPNowPlayingInfoPropertyPlaybackRate: playing ? 1.0 : 0.0,
             MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
         ]
         if let d = n.dur, d > 0 { info[MPMediaItemPropertyPlaybackDuration] = d }
@@ -573,6 +598,7 @@ final class LaptopMusic: ObservableObject {
             nowFails = 0; nextNow = .distantPast
             refresh()
             timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.tick() }
+            timer?.tolerance = 0.2
         } else if watchers == 0 {
             timer?.invalidate()
             timer = nil
@@ -586,9 +612,19 @@ final class LaptopMusic: ObservableObject {
 
     private func tick() {
         guard needsNow else { return }
-        let ending = now?.state == "playing" && (now?.dur ?? 0) > 0 && position(at: Date()) >= (now?.dur ?? 0) - 0.5
-        let gap = ending ? 1.0 : lyricsOpen && now?.state == "playing" ? 2.0 : 4.0
-        guard !nowBusy, Date() >= nextNow, Date().timeIntervalSince(askedAt) >= gap - 0.05 else { return }
+        let playing = now?.state == "playing"
+        let ending = playing && (now?.dur ?? 0) > 0 && position(at: Date()) >= (now?.dur ?? 0) - 0.5
+        let asleep = !playing && UIApplication.shared.applicationState == .background && Date().timeIntervalSince(soundAt) > 20
+        let gap = ending ? 1.0 : asleep ? 15.0 : lyricsOpen && playing ? 2.0 : 4.0
+        guard !nowBusy, Date() >= nextNow, Date().timeIntervalSince(askedAt) >= gap - 0.3 else { return }
+        refresh()
+    }
+
+    private var soundAt = Date.distantPast
+    func soundBack() {
+        soundAt = Date()
+        guard nowPlayingOn, !nowBusy, now?.state != "playing" else { return }
+        nextNow = .distantPast
         refresh()
     }
 
@@ -3441,6 +3477,16 @@ struct SyncedLyrics: View {
     @State private var scrolling = false
     @State private var scrollToken = 0
     private static let bleed: CGFloat = 16
+    @State private var clocked: Int?
+
+    private func time(at d: Date) -> Double { music.position(at: d) - (music.now?.lag ?? 0) }
+    private func line(at d: Date) -> Int {
+        let t = time(at: d)
+        let sung = times.lastIndex(where: { $0 <= t + Self.lead }) ?? -1
+        guard let k = tapped, times.indices.contains(k), sung < k, t >= times[k] - 2 else { return sung }
+        return k
+    }
+    private var still: Bool { music.now?.state != "playing" }
 
     private func follow(_ proxy: ScrollViewProxy, _ c: Int, _ box: CGSize) {
         withAnimation(reduceMotion ? nil : .easeOut(duration: 0.3)) { proxy.scrollTo(c, anchor: anchor(c, box)) }
@@ -3487,36 +3533,33 @@ struct SyncedLyrics: View {
     private var font: Font { Font(uiFont) }
 
     var body: some View {
-        GeometryReader { g in
+        let cur = clocked ?? line(at: Date())
+        return GeometryReader { g in
         ScrollViewReader { proxy in
             ScrollView(showsIndicators: true) {
-                TimelineView(.animation(minimumInterval: 1.0 / 30, paused: music.now?.state != "playing")) { tl in
-                    let t = music.position(at: tl.date) - (music.now?.lag ?? 0)
-                    let sung = times.lastIndex(where: { $0 <= t + Self.lead }) ?? -1
-                    let cur = tapped.map { k in sung < k && t >= times[k] - 2 ? k : sung } ?? sung
-                    VStack(alignment: .leading, spacing: spacing) {
-                        ForEach(lines.indices, id: \.self) { i in
-                            row(i, cur: cur, t: t, box: g.size, proxy: proxy)
-                                .offset(y: wave[i] ?? 0)
-                                .blur(radius: !reduceMotion && !scrolling && cur >= 0 ? CGFloat(min(abs(i - cur), 3)) * (big ? 1.1 : 0.9) : 0)
-                                .id(i)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.top, topGap)
-                    .padding(.bottom, max(24, g.size.height - topGap))
-                    .padding(.horizontal, Self.bleed)
-                    .onAppear { if cur >= 0 { proxy.scrollTo(cur, anchor: anchor(cur, g.size)) } }
-                    .onChange(of: cur) { c in
-                        defer { lastCur = c }
-                        guard c >= 0, !scrolling else { return }
-                        if c == lastCur + 1 && c > 0 && !reduceMotion { stagger(proxy, to: c, box: g.size) } else { follow(proxy, c, g.size) }
-                    }
-                    .onChange(of: scrolling) { s in
-                        if !s, cur >= 0 { follow(proxy, cur, g.size) }
+                VStack(alignment: .leading, spacing: spacing) {
+                    ForEach(lines.indices, id: \.self) { i in
+                        row(i, cur: cur, box: g.size, proxy: proxy)
+                            .offset(y: wave[i] ?? 0)
+                            .blur(radius: !reduceMotion && !scrolling && cur >= 0 ? CGFloat(min(abs(i - cur), 3)) * (big ? 1.1 : 0.9) : 0)
+                            .id(i)
                     }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.top, topGap)
+                .padding(.bottom, max(24, g.size.height - topGap))
+                .padding(.horizontal, Self.bleed)
+                .onAppear { if cur >= 0 { proxy.scrollTo(cur, anchor: anchor(cur, g.size)) } }
+                .onChange(of: cur) { c in
+                    defer { lastCur = c }
+                    guard c >= 0, !scrolling else { return }
+                    if c == lastCur + 1 && c > 0 && !reduceMotion { stagger(proxy, to: c, box: g.size) } else { follow(proxy, c, g.size) }
+                }
+                .onChange(of: scrolling) { s in
+                    if !s, cur >= 0 { follow(proxy, cur, g.size) }
+                }
             }
+            .background(LineClock(paused: still, line: line(at:), cur: $clocked))
             .padding(.horizontal, -Self.bleed)
             .simultaneousGesture(DragGesture(minimumDistance: 8).onChanged { _ in
                 if !scrolling { withAnimation(.easeOut(duration: 0.2)) { scrolling = true } }
@@ -3537,7 +3580,7 @@ struct SyncedLyrics: View {
         }
     }
 
-    private func row(_ i: Int, cur: Int, t: Double, box: CGSize, proxy: ScrollViewProxy) -> some View {
+    private func row(_ i: Int, cur: Int, box: CGSize, proxy: ScrollViewProxy) -> some View {
         let line = lines[i]
         let width = box.width
         return Button {
@@ -3558,8 +3601,14 @@ struct SyncedLyrics: View {
                     Text("• • •").font(font).foregroundStyle(Color.white.opacity(i == cur ? 0.85 : scrolling ? 0.55 : 0.3))
                 } else {
                     let layout = LyricLayout.make(line, font: uiFont, width: width)
-                    let filled: Double = i != cur ? -1 : reduceMotion ? Double(layout.length) : filledUpTo(i, t)
-                    LyricRows(layout: layout, font: font, filled: filled, dim: scrolling ? 0.55 : 0.3)
+                    let dim = scrolling ? 0.55 : 0.3
+                    if i == cur, !reduceMotion, i < words.count, !words[i].isEmpty {
+                        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: still)) { tl in
+                            LyricRows(layout: layout, font: font, filled: filledUpTo(i, time(at: tl.date)), dim: dim)
+                        }
+                    } else {
+                        LyricRows(layout: layout, font: font, filled: i == cur ? Double(layout.length) : -1, dim: dim)
+                    }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -3583,6 +3632,23 @@ struct SyncedLyrics: View {
             return min(max(done, 0), total)
         }
         return total
+    }
+}
+
+private struct LineClock: View {
+    let paused: Bool
+    let line: (Date) -> Int
+    @Binding var cur: Int?
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: paused)) { tl in
+            let c = line(tl.date)
+            Color.clear
+                .onAppear { if cur != c { cur = c } }
+                .onChange(of: c) { cur = $0 }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 

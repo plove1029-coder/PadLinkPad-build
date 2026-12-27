@@ -98,6 +98,7 @@ final class Link: NSObject, ObservableObject {
             self?.checkPasteboard()
             self?.checkLanAlive()
         }
+        timer?.tolerance = 0.2
         if lan { startLan() }
     }
 

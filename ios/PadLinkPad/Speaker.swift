@@ -10,8 +10,7 @@ final class Speaker: ObservableObject {
     @Published private(set) var detail = ""
     @Published private(set) var linked = false
     @Published private(set) var playing = false
-    @Published private(set) var heardMs = 0
-    @Published private(set) var targetMs = 0
+    @Published private(set) var syncing = false
     @Published private(set) var muted = false
     @Published private(set) var outName = Speaker.kind
     @Published private(set) var sending = false
@@ -78,6 +77,9 @@ final class Speaker: ObservableObject {
             d.removeObject(forKey: "speakerDeviceTrim")
         }
         loadTrim()
+        NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.trimsDirty = true
+        }
         NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] _ in
             self?.loadTrim()
             self?.checkOutput()
@@ -320,6 +322,7 @@ final class Speaker: ObservableObject {
         linked = true
         restored = false
         sent = [:]
+        trimsDirty = true
         status = "연결됨 · 소리 기다리는 중"
         sendLine("M 2")
         SystemVolume.shared.prepare()
@@ -330,6 +333,7 @@ final class Speaker: ObservableObject {
         timer?.invalidate()
         ticks = 0
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.tick() }
+        timer?.tolerance = 0.2
         tick()
     }
 
@@ -358,8 +362,10 @@ final class Speaker: ObservableObject {
         if !kv.isEmpty { event("스피커로 쓰기: 노트북에 적어 둔 맞추기 \(kv.count)개 불러옴") }
     }
 
+    private var trimsDirty = true
     private func syncUp() {
         guard restored else { return }
+        trimsDirty = false
         for (k, v) in UserDefaults.standard.dictionaryRepresentation() where Self.synced(k) {
             guard let n = v as? Int, sent[k] != n else { continue }
             sendLine("K \(k)\t\(n)")
@@ -395,16 +401,21 @@ final class Speaker: ObservableObject {
         let heard = audio.heardDelayMs, need = audio.needMs
         let trim = UserDefaults.standard.integer(forKey: Self.laptopTrimKey)
         if heard > 0 && need > 0 { sendLine("Y \(heard) \(trim) \(need)") }
-        syncUp()
-        heardMs = heard
-        targetMs = target
-        playing = audio.hearingNow
         ticks += 1
+        if trimsDirty || ticks % 30 == 0 { syncUp() }
+        let off = target > 0 && abs(heard - target) > 25
+        if off != syncing { syncing = off }
+        let hearing = audio.hearingNow
+        if hearing != playing {
+            playing = hearing
+            if hearing { LaptopMusic.shared.soundBack() }
+        }
         guard ticks % 5 == 0 else { return }
         if let i = audio.info() {
             let line = "\(i.output)(맞추기 \(deviceTrim)) · 들리기까지 \(Int(i.delay))ms(맞춤 \(target)ms, 이 기기 최소 \(need)ms) · 출력 \(Int(i.latency))ms\(Int(i.rawLatency) != Int(i.latency) ? "(iOS \(Int(i.rawLatency)))" : "") · 끼움 \(i.fills) 버림 \(i.drops) · 도착 최대 \(Int(i.ageMax))ms 간격 \(Int(i.gapMax))ms 바닥 \(Int(i.dry))ms" + (stats.clockNote().map { " · " + $0 } ?? "")
-            status = i.hearing ? "소리 내는 중" : "연결됨 · 조용함"
-            detail = line
+            let s = i.hearing ? "소리 내는 중" : "연결됨 · 조용함"
+            if s != status { status = s }
+            if line != detail { detail = line }
             sendLine("S \(line)")
         }
     }
@@ -506,7 +517,7 @@ struct SoundCard: View {
             return Look(symbol: "speaker.slash.fill", color: .gray, title: "노트북에서 재생 중인 소리가 없어요",
                         detail: "", spinner: false)
         }
-        if speaker.targetMs > 0 && abs(speaker.heardMs - speaker.targetMs) > 25 {
+        if speaker.syncing {
             return Look(symbol: "clock.arrow.2.circlepath", color: .orange, title: "소리를 동기화하는 중이에요",
                         detail: "", spinner: true)
         }

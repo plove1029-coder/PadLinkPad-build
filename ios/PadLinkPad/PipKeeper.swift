@@ -95,6 +95,7 @@ final class PipKeeper: NSObject, ObservableObject {
         timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             self?.render()
         }
+        timer?.tolerance = 0.2
         log("PIP 준비됨(화면 꺼짐 막기 \(layer.preventsDisplaySleepDuringVideoPlayback ? "켬" : "끔"), \(wanted ? "켬" : "끔"))")
     }
 
