@@ -322,6 +322,7 @@ final class Link: NSObject, ObservableObject {
     private func openBle(_ p: CBPeripheral) {
         guard bleOn, !bleUp else { return }
         blePhase = .connected
+        DispatchQueue.main.async { Speaker.shared.wake("블루투스가 다시 붙음") }
         if lanMode {
             setBle(true, name: Self.label(p))
             log("블루투스 앱 통로 붙음: \(Self.label(p))")
@@ -813,7 +814,7 @@ final class Link: NSObject, ObservableObject {
         default: return false
         }
     }
-    private var bleReady: Bool { bleUp && pipe != nil }
+    var bleReady: Bool { bleUp && pipe != nil }
     private var bleCarry: Bool { false }
 
     private static let bleMaxFile = 200 * 1024 * 1024
@@ -1215,6 +1216,11 @@ final class Link: NSObject, ObservableObject {
             if text.hasPrefix("speaker 1 ") {
                 let models = text.split(separator: " ").dropFirst(2)
                 if models.contains(where: { Speaker.model.hasPrefix(String($0)) }) { DispatchQueue.main.async { Speaker.shared.laptopWantsOn() } }
+                return
+            }
+            if text.hasPrefix("speaker 0 ") {
+                let models = text.split(separator: " ").dropFirst(2)
+                if models.contains(where: { Speaker.model.hasPrefix(String($0)) }) { DispatchQueue.main.async { Speaker.shared.laptopWantsOff() } }
                 return
             }
             log("노트북 진단: \(text)")

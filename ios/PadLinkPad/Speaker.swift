@@ -87,6 +87,7 @@ final class Speaker: ObservableObject {
         NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             guard let self else { return }
             self.checkOutput()
+            self.wake("앱을 엶")
             self.lastVol = -1
             self.reportVolume(AVAudioSession.sharedInstance().outputVolume)
         }
@@ -229,7 +230,7 @@ final class Speaker: ObservableObject {
     }
 
     func laptopWantsOn() {
-        guard !on else { return }
+        guard !on else { wake("노트북에서 소리가 남"); return }
         if sending || cutting { event("스피커로 쓰기: 노트북이 켜라 했지만 노트북으로 보내기 중이라 둠"); return }
         set(true)
         event("스피커로 쓰기: 노트북이 켬(시리·볼륨 믹서)")
@@ -244,6 +245,7 @@ final class Speaker: ObservableObject {
 
     private func start() {
         guard task == nil else { return }
+        dozing = false
         status = "노트북에 연결하는 중이에요"
         detail = ""
         event("스피커로 쓰기 켬")
@@ -298,7 +300,51 @@ final class Speaker: ObservableObject {
         }
     }
 
+
+    private var dozing = false
+
+    private func doze() {
+        guard on, linked, !dozing, !sending, !cutting, let old = task,
+              !UIApplication.shared.isProtectedDataAvailable, UIApplication.shared.applicationState != .active,
+              Link.shared?.bleReady == true, !audio.hearingNow else { return }
+        event("스피커로 쓰기: 오래 조용해서 푹 쉼")
+        sendLine("Z 1")
+        dozing = true
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            old.cancel()
+            await old.value
+            guard self.dozing, self.task == old else { return }
+            self.closed()
+            self.task = nil
+            self.audio.stop()
+        }
+    }
+
+    func wake(_ why: String) {
+        guard dozing, on else { return }
+        dozing = false
+        event("스피커로 쓰기: 깨어남(\(why))")
+        guard let old = task else { start(); return }
+        old.cancel()
+        Task { @MainActor in
+            await old.value
+            guard self.on, self.task == old else { return }
+            self.closed()
+            self.task = nil
+            self.start()
+        }
+    }
+
+    func laptopWantsOff() {
+        guard on else { return }
+        event("스피커로 쓰기: 볼륨 믹서에서 끔(푹 쉬던 중)")
+        set(false)
+    }
+
     private func stop() {
+        if !linked { Link.shared?.send(type: Link.typeDiag, text: "speaker 0 \(Self.model)") }
+        dozing = false
         task?.cancel()
         task = nil
         closed()
@@ -324,7 +370,7 @@ final class Speaker: ObservableObject {
         sent = [:]
         trimsDirty = true
         status = "연결됨 · 소리 기다리는 중"
-        sendLine("M 2")
+        sendLine("M 3")
         SystemVolume.shared.prepare()
         mixObs = AVAudioSession.sharedInstance().observe(\.outputVolume, options: [.initial, .new]) { [weak self] s, _ in
             let v = s.outputVolume
@@ -454,6 +500,8 @@ final class Speaker: ObservableObject {
                     event("스피커로 쓰기: 볼륨 믹서에서 끔")
                     self.set(false)
                 }
+            case 16:
+                DispatchQueue.main.async { self.doze() }
             default: break
             }
             off += 5 + len
