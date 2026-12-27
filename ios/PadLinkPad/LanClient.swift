@@ -4,9 +4,10 @@ import Network
 import Security
 
 enum LanError: Error, LocalizedError {
-    case notReady, unreachable, blocked, refused, tooBig, noAnswer, closed, timeout, bad, wrongLaptop, tls
+    case notReady, unreachable, blocked, refused, declined, tooBig, noAnswer, closed, timeout, bad, wrongLaptop, tls
     var errorDescription: String? {
         switch self {
+        case .declined: return "노트북이 거절함(노트북 연결 정보가 옛것일 수 있음)"
         case .tooBig: return "파일이 너무 커서 노트북이 거절함"
         case .noAnswer: return "연결은 됐는데 노트북이 답 없이 끊음(토큰이 바뀌었을 수 있음)"
         case .tls: return "노트북에는 닿았는데 암호화 연결을 못 엶"
@@ -209,7 +210,12 @@ final class LanClient {
             while !early.came, let d = try h.read(upToCount: 256 * 1024), !d.isEmpty { try await c.send(d); watch.touch(); sent?(d.count) }
         }
         var reply: Task<String, Error>?
-        if case .file(_, _) = body {
+        let isFile: Bool
+        switch body {
+        case .file, .files: isFile = true
+        case .none, .data: isFile = false
+        }
+        if isFile {
             reply = Task {
                 defer { early.set() }
                 return try await c.readLine()
@@ -226,14 +232,14 @@ final class LanClient {
                 at = end
             }
         case .file(let url, _): try await pour(url)
-        case .files(let urls): for url in urls { try await pour(url) }
+        case .files(let urls): for url in urls where !early.came { try await pour(url) }
         }
         let line: String
         if let reply { line = try await reply.value } else { line = try await c.readLine() }
         let parts = line.split(separator: " ")
         guard parts.first == "OK" else {
-            if parts.count > 1, parts[1] == "big" { throw LanError.tooBig }
-            throw LanError.refused
+            guard parts.count > 1 else { throw LanError.refused }
+            throw parts[1] == "big" ? LanError.tooBig : LanError.declined
         }
         guard parts.count > 1, let n = Int64(parts[1]) else { return 0 }
         try await c.read(count: n) { watch.touch(); try sink?($0) }

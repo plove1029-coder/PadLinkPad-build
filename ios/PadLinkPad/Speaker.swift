@@ -245,8 +245,9 @@ final class Speaker: ObservableObject {
         status = "노트북에 연결하는 중이에요"
         detail = ""
         event("스피커로 쓰기 켬")
-        audio.setMix(LaptopMusic.shared.now?.state != "playing")
-        LaptopMusic.shared.nowPlaying(true)
+        let music = LaptopMusic.shared
+        audio.setMix(!(music.nowIsRecent && music.now?.state == "playing"))
+        music.nowPlaying(true)
         task = Task { [weak self] in
             var wait: UInt64 = 1
             while !Task.isCancelled {

@@ -45,6 +45,7 @@ final class Link: NSObject, ObservableObject {
     private var rx = Data()
 
     private var lastChange = UIPasteboard.general.changeCount
+    private var frontChange: Int?
     private var lastFromLaptop: String?
     private var timer: Timer?
 
@@ -65,6 +66,7 @@ final class Link: NSObject, ObservableObject {
         nc.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             guard let self else { return }
             if self.lanMode, !self.lanUp { self.restartLan() }
+            self.putLate()
             self.retryPending()
             self.checkWifi()
         }
@@ -407,15 +409,17 @@ final class Link: NSObject, ObservableObject {
             }
         }
         guard UIApplication.shared.isProtectedDataAvailable else { return }
-        guard Permissions.shared.done else { return }
         let pb = UIPasteboard.general
+        let justUnlocked = Date().timeIntervalSince(unlockedAt) < 3
+        if !justUnlocked, UIApplication.shared.applicationState == .active { frontChange = pb.changeCount }
+        guard Permissions.shared.done else { return }
         guard pb.changeCount != lastChange else { return }
-        if Date().timeIntervalSince(unlockedAt) < 3 {
-            log("잠금 해제 직후 클립보드 번호 변화(\(lastChange) → \(pb.changeCount)) — 읽지 않음")
-            lastChange = pb.changeCount
+        let was = lastChange
+        lastChange = pb.changeCount
+        if justUnlocked {
+            event("잠금 해제 직후 클립보드 번호 변화(\(was) → \(lastChange)) — 읽지 않음")
             return
         }
-        lastChange = pb.changeCount
         guard connected else { return }
         let bg = UIApplication.shared.applicationState != .active
         let types = pb.types
@@ -423,7 +427,7 @@ final class Link: NSObject, ObservableObject {
             event("\(me) 클립보드: 다른 기기에서 온 것이라 안 읽음")
             return
         }
-        event("\(me) 클립보드 바뀜: \(types.prefix(6).joined(separator: " "))")
+        event("\(me) 클립보드 바뀜(\(was) → \(lastChange)): \(types.prefix(6).joined(separator: " "))")
         if mediaSending { recheckAfterMedia = true; event("\(me) 클립보드 바뀜 — 사진·영상 보내는 중이라 다 보낸 뒤 다시 봄"); return }
         if let m = pasteboardMedia() { sendPasteboardMedia(m); return }
         if pb.hasImages { sendPasteboardImage(background: bg); return }
@@ -541,7 +545,11 @@ final class Link: NSObject, ObservableObject {
                 activity("\(what)\(what.hasSuffix("개") ? "를" : "을") 보냈어요 (\(kb)KB)")
             } catch {
                 event("\(what) 보내기 실패(\(Self.appState())): \(error.localizedDescription)")
-                activity(Self.failText("\(what)\(what.hasSuffix("개") ? "를" : "을") 보내지 못했어요", error), error: true)
+                let them = "\(what)\(what.hasSuffix("개") ? "를" : "을")"
+                var text = Self.failText("\(them) 보내지 못했어요", error)
+                if case LanError.refused = error { text = "노트북 저장 공간이 부족해 \(them) 보내지 못했어요" }
+                if case LanError.tooBig = error { text = "8GB가 넘어 \(them) 보낼 수 없어요" }
+                activity(text, error: true)
             }
             await bt.end()
         }
@@ -621,13 +629,16 @@ final class Link: NSObject, ObservableObject {
             do {
                 let d = try await LanClient.shared.fetch("GET \(id)")
                 await MainActor.run {
+                    let seen = self.lastChange, before = UIPasteboard.general.changeCount
                     UIPasteboard.general.setItems([["public.png": d]], options: [.localOnly: true])
                     self.lastChange = UIPasteboard.general.changeCount
                     self.lastImage = (d, Date())
+                    if self.pendingImage == id { self.pendingImage = nil }
+                    let kb = "\(d.count / 1024)KB"
+                    self.settle(Late(item: ["public.png": d], name: "사진", size: kb,
+                                     done: "사진을 받았어요. 바로 붙여넣을 수 있어요 (\(kb))", failed: "사진을 받지 못했어요",
+                                     isText: false, front: self.frontChange, at: Date()), seen: seen, before: before)
                 }
-                await MainActor.run { if self.pendingImage == id { self.pendingImage = nil } }
-                event("노트북 사진 받음(\(d.count / 1024)KB)")
-                activity("사진을 받았어요. 바로 붙여넣을 수 있어요 (\(d.count / 1024)KB)")
             } catch {
                 if await MainActor.run(body: { self.bleCarry && self.bleReady }) {
                     event("Wi-Fi로 사진 못 받음(\(error.localizedDescription)) — 블루투스로")
@@ -1131,15 +1142,69 @@ final class Link: NSObject, ObservableObject {
         if rxType == Self.typeLan { onLan(text, ble: id) } else if bleUp { deliver(type: rxType, text: text) }
     }
 
+    private struct Late {
+        let item: [String: Any]
+        let name: String
+        let size: String
+        let done: String
+        let failed: String
+        let isText: Bool
+        let front: Int?
+        let at: Date
+    }
+    private var late: Late?
+
+    private func settle(_ l: Late, seen: Int, before: Int) {
+        let ok = lastChange != before
+        let nums = ok ? "" : ", 번호 앞에서 \(Self.num(l.front))·감시 \(seen)·지금 \(before)"
+        event("노트북 \(l.name) 받음(\(l.size), \(Self.appState())\(nums)) — 넣기 \(ok ? "됨" : "안 됨")")
+        if ok {
+            frontChange = lastChange
+            activity(l.done, text: l.isText)
+        } else {
+            if late == nil { late = l }
+            activity(l.failed, error: true, text: l.isText, quiet: UIApplication.shared.applicationState != .active)
+        }
+    }
+
+    private static func num(_ n: Int?) -> String { n.map { "\($0)" } ?? "모름" }
+
+    private func putLate() {
+        guard let l = late else { return }
+        let pb = UIPasteboard.general
+        let now = pb.changeCount, sec = Int(Date().timeIntervalSince(l.at))
+        let nums = "\(l.size), \(sec)초 뒤, 번호 앞에서 \(Self.num(l.front)) → 지금 \(now)"
+        guard (0..<300).contains(sec) else {
+            late = nil
+            event("못 넣은 노트북 \(l.name): 오래돼 버림(\(nums))")
+            return
+        }
+        guard now == l.front else {
+            event("못 넣은 노트북 \(l.name): 번호가 달라 안 넣음(\(nums))")
+            return
+        }
+        pb.setItems([l.item], options: [.localOnly: true])
+        lastChange = pb.changeCount
+        let ok = lastChange != now
+        event("못 넣은 노트북 \(l.name) 다시 넣기 \(ok ? "됨" : "안 됨")(\(nums))")
+        guard ok else { return }
+        late = nil
+        frontChange = lastChange
+        if let d = l.item["public.png"] as? Data { lastImage = (d, Date()) }
+        activity(l.done, text: l.isText)
+    }
+
     private func deliver(type: UInt8, text: String) {
         switch type {
         case Self.typeClipboard:
             lastFromLaptop = text
-            let before = UIPasteboard.general.changeCount
+            let seen = lastChange, before = UIPasteboard.general.changeCount
             UIPasteboard.general.string = text
             lastChange = UIPasteboard.general.changeCount
-            event("노트북 클립보드 받음(\(text.count)자, \(Self.appState())) — 넣기 \(lastChange != before ? "됨" : "안 됨")")
-            activity("텍스트를 받았어요 (\(text.count)자)", text: true)
+            late = nil
+            settle(Late(item: ["public.utf8-plain-text": text], name: "클립보드", size: "\(text.count)자",
+                        done: "텍스트를 받았어요 (\(text.count)자)", failed: "텍스트를 받지 못했어요",
+                        isText: true, front: frontChange, at: Date()), seen: seen, before: before)
         case Self.typeHello:
             log("노트북 hello: \(text)")
         case Self.typeDiag:
@@ -1159,6 +1224,7 @@ final class Link: NSObject, ObservableObject {
         case Self.typeImage:
             if let id = Self.json(text)["id"] as? Int {
                 event("사진 알림 받음(\(id))")
+                late = nil
                 receiveImage(id: id)
             }
         case Self.typeFile:

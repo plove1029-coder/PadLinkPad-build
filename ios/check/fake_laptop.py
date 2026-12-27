@@ -15,7 +15,6 @@ def row(k, id, name, vol, mute=False, canMute=True, enabled=True, note="", on=No
 
 
 def fresh(air=True):
-    """폰이 AirPlay로 보내는 동안(air)은 맨 위가 그 폰이고 기기 줄에는 없다. 평소에는 「모두」(노트북 SoundHub.TopRow·Devices, 12-23)"""
     return [
         row("air", "", "iPhone 13 Pro", 80, note="AirPlay") if air else row("master", "", "모두", 56),
         row("laptop", "", "Laptop 14 (스피커)", 95),
@@ -30,8 +29,8 @@ def fresh(air=True):
 rows = fresh()
 music = dict(state="playing", base=42.0, at=time.time())
 counts = {}
-links = []  # 붙어 있는 LINK들(노트북이 먼저 말을 걸 때)
-files = {}  # 보낸다고 알린 파일: 번호 → (바이트, 걸릴 초)
+links = []
+files = {}
 
 
 def save():
@@ -130,7 +129,7 @@ class Client(socketserver.StreamRequestHandler):
             if r is None: self.wfile.write(b"NO\n")
             else: self.ok(json.dumps(r, ensure_ascii=False).encode())
         elif cmd == "SEND":
-            with lock: save()  # 시험이 요청 수를 센다(목록을 열면 1 list, 안 고르고 닫으면 0 left)
+            with lock: save()
             time.sleep(4 if rest[0] == "1" else 1)
             self.ok(("1 소리 출력에서 「LAPTOP-ABC1234」를 고르세요" if rest[0] == "1" else "1 보내기를 끝냈어요").encode())
         elif cmd == "SENDVOL":
@@ -164,7 +163,7 @@ class Client(socketserver.StreamRequestHandler):
         try:
             while len(h := self.rfile.read(5)) == 5:
                 body = self.rfile.read(struct.unpack(">I", h[1:])[0])
-                if h[0] == 3: log("앱 기록 " + body.decode("utf-8", "replace")[:200])  # PIP 켜짐·실패, 소리 쉼처럼 앱이 노트북에 알리는 것
+                if h[0] == 3: log("앱 기록 " + body.decode("utf-8", "replace")[:200])
         finally:
             end.set()
             links.remove(self)
@@ -216,7 +215,7 @@ def order(line):
         path = os.path.join(OUT, "shots", a[1] + ".mp4")
         video = subprocess.Popen(["xcrun", "simctl", "io", udid, "recordVideo", "--codec=h264", "--force", path],
                                  stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-        video.stderr.readline()  # 「Recording started」가 나올 때까지
+        video.stderr.readline()
     elif a[0] == "stop" and video:
         video.send_signal(signal.SIGINT)
         video.wait(timeout=30)

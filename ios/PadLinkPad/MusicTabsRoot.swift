@@ -1458,12 +1458,13 @@ struct MusicBrickGrid: View {
 struct MusicCategoryGrid: View {
     @State private var items: [MusicWeb.Item] = []
     @State private var problem = ""
+    @State private var again = false
     var body: some View {
         Group {
             if !items.isEmpty {
                 MusicBrickGrid(items: items)
             } else if !problem.isEmpty {
-                MusicProblemRow(text: problem) { Task { await load() } }
+                MusicProblemRow(text: problem, busy: again) { Task { again = true; await load(fresh: true); again = false } }
             } else {
                 ProgressView().frame(maxWidth: .infinity).padding(.vertical, 24)
             }
@@ -1471,10 +1472,10 @@ struct MusicCategoryGrid: View {
         .task { await load() }
     }
 
-    @MainActor private func load() async {
-        problem = ""
+    @MainActor private func load(fresh: Bool = false) async {
+        if !fresh { problem = "" }
         do {
-            let p = try await MusicWebStore.shared.page("/kr/search")
+            let p = try await MusicWebStore.shared.page("/kr/search", fresh: fresh)
             if p.ok { items = p.sections?.first { $0.k == "brick" }?.items ?? [] }
             if items.isEmpty { problem = p.note ?? "카테고리를 불러올 수 없어요" }
         } catch {

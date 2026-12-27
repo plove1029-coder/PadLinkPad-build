@@ -33,12 +33,12 @@ final class EventLog: ObservableObject {
         }
     }
 
-    func addActivity(_ s: String, error: Bool, text: Bool) {
+    func addActivity(_ s: String, error: Bool, text: Bool, quiet: Bool = false) {
         let a = Activity(time: shortFmt.string(from: Date()), text: s, isError: error, isText: text)
         DispatchQueue.main.async {
             self.activities.insert(a, at: 0)
             if self.activities.count > 20 { self.activities.removeLast(self.activities.count - 20) }
-            if error { self.setFailure(a) } else if let f = self.failure, !text || f.isText { self.setFailure(nil) }
+            if error { if !quiet { self.setFailure(a) } } else if let f = self.failure, !text || f.isText { self.setFailure(nil) }
         }
     }
 
@@ -54,6 +54,6 @@ func event(_ s: String) {
     DispatchQueue.main.async { Link.shared?.send(type: Link.typeEvent, text: s) }
 }
 
-func activity(_ s: String, error: Bool = false, text: Bool = false) {
-    EventLog.shared.addActivity(s, error: error, text: text)
+func activity(_ s: String, error: Bool = false, text: Bool = false, quiet: Bool = false) {
+    EventLog.shared.addActivity(s, error: error, text: text, quiet: quiet)
 }

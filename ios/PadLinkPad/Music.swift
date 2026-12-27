@@ -488,11 +488,15 @@ final class LaptopMusic: ObservableObject {
     private var commandsReady = false
     private var npPlaying: Bool?
 
+    var nowIsRecent: Bool { nowPlayingOn || Date().timeIntervalSince(askedAt) < 6 }
+
     func nowPlaying(_ on: Bool) {
         guard on != nowPlayingOn else { return }
+        let recent = nowIsRecent
         nowPlayingOn = on
         npPlaying = nil
         watch(on)
+        if on, !recent, !nowBusy { refresh() }
         let c = MPRemoteCommandCenter.shared()
         if on && !commandsReady {
             commandsReady = true
@@ -515,7 +519,7 @@ final class LaptopMusic: ObservableObject {
         }
         for cmd in [c.playCommand, c.pauseCommand, c.togglePlayPauseCommand, c.nextTrackCommand,
                     c.previousTrackCommand, c.changePlaybackPositionCommand] { cmd.isEnabled = on }
-        if on { updateNowPlaying() } else { MPNowPlayingInfoCenter.default().nowPlayingInfo = nil }
+        if !on { MPNowPlayingInfoCenter.default().nowPlayingInfo = nil } else if recent { updateNowPlaying() }
     }
 
     private func updateNowPlaying() {
@@ -1970,14 +1974,15 @@ struct MusicPlayer: View {
 
     private func act(_ what: String) {
         actBusy = what
+        let song = music.now
         Task {
             let r = await music.act(what)
             await MainActor.run {
                 actBusy = nil
                 if what == "link", let s = r?.link, let u = URL(string: s) { shareURL = u; return }
                 if what == "album" || what == "artist", r?.ok == true, let s = r?.link {
-                    music.goRequest = LaptopMusic.GoRequest(url: s, title: what == "album" ? (music.now?.albumName ?? "") : (music.now?.artistName ?? ""),
-                                                            song: what == "album" ? music.now?.title : nil)
+                    music.goRequest = LaptopMusic.GoRequest(url: s, title: what == "album" ? (song?.albumName ?? "") : (song?.artistName ?? ""),
+                                                            song: what == "album" ? song?.title : nil)
                     close(true)
                     return
                 }
@@ -2159,10 +2164,18 @@ final class SystemVolume: ObservableObject {
                 let v = Double(s.outputVolume)
                 self.level = v
                 if self.base >= 0 {
-                    if v > self.base + 0.001 { self.base = v; event("볼륨 버튼 올림(꺼 있던 스피커로 쓰기를 켬)"); self.onRaise?() }
-                    else if v < self.base { self.base = v }
+                    if v > self.base + 0.001 {
+                        self.base = v
+                        guard UIApplication.shared.applicationState != .background else { return }
+                        event("볼륨 버튼 올림(꺼 있던 스피커로 쓰기를 켬)")
+                        self.onRaise?()
+                    } else if v < self.base { self.base = v }
                 }
             }
+        }
+        NotificationCenter.default.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
+            guard let self, self.base >= 0 else { return }
+            self.armButtons()
         }
     }
 
@@ -3125,6 +3138,7 @@ struct MusicBrowser: View {
     private func search() {
         let q = query.trimmingCharacters(in: .whitespaces)
         guard !q.isEmpty else { return }
+        if let p = pending, lib || q != p.pick.q.trimmingCharacters(in: .whitespaces) { pending = nil }
         problem = ""
         loading = true
         searchSeq += 1

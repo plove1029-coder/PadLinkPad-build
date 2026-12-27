@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 if [ $# -gt 1 ]; then
   rm -rf "$ROOT"; BAD=0; BROKEN=0; LAST=""
   for w in "$@"; do
-    if [ "$w" = compile ]; then LAST=compile; continue; fi # 프로젝트를 배포용으로 다시 만들어 시험이 빠지니 맨 뒤에
+    if [ "$w" = compile ]; then LAST=compile; continue; fi
     if [ $BROKEN = 1 ]; then
       mkdir -p "$ROOT/check-$w"; printf 'FAIL\t%s\t%s\n' "$w" "앞 갈래에서 컴파일이 안 돼 건너뜀" > "$ROOT/check-$w/results.tsv"; continue
     fi
@@ -25,7 +25,7 @@ fail() { note FAIL "$1" "$2"; grep -E "error:" "$3" | sort -u | head -40; exit 2
 xcodebuild -version > "$OUT/xcode.txt"
 
 if [ "$WHAT" = compile ]; then
-  xcodegen generate # 배포 빌드와 똑같은 프로젝트(project.yml)로 다시 만든다
+  xcodegen generate
   xcodebuild -project PadLinkPad.xcodeproj -scheme PadLinkPad -configuration Release -sdk iphoneos \
     -destination 'generic/platform=iOS' -derivedDataPath ../build -quiet \
     CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build > "$OUT/build.log" 2>&1 \
@@ -71,7 +71,7 @@ echo "시험까지 ${SECONDS}초"
 WARN='process == "PadLinkPad" AND subsystem == "com.apple.runtime-issues"'
 if xcrun simctl spawn "$ID" log show --style ndjson --start "$START" --predicate "$WARN" > /tmp/runtime.raw 2> "$OUT/runtime-err.log"; then
   grep '"eventMessage"' /tmp/runtime.raw | head -40 > "$OUT/runtime.ndjson"
-else # 못 읽은 것이 「경고 없음」으로 보이지 않게 예전 방식으로라도 받는다
+else
   note INFO "$WHAT" "실행 경고를 자세히 못 받음(runtime-err.log)"
   xcrun simctl spawn "$ID" log show --style compact --start "$START" --predicate "$WARN" 2>/dev/null | grep "runtime-issues" | cut -c1-2000 | head -40 > "$OUT/runtime.log"
 fi

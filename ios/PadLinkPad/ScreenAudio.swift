@@ -299,24 +299,26 @@ final class ScreenAudio {
         let startAt = Double(now + Int64(queued * 1_000_000) + gap + outUs) / 1_000_000
         let gapFrames = AVAudioFrameCount(Double(gap) / 1_000_000 * sr)
         queued += dur + Double(gapFrames) / sr
+        let mine = turn
         lock.unlock()
         if abs(speed.rate - Float(newRate)) > 0.0005 { speed.rate = Float(newRate) }
         if gapFrames > 0, let silence = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: gapFrames) {
             silence.frameLength = gapFrames
             for c in 0..<2 { silence.floatChannelData![c].update(repeating: 0, count: Int(gapFrames)) }
             let gd = Double(gapFrames) / sr
-            node.scheduleBuffer(silence) { [weak self] in self?.consumed(gd) }
+            node.scheduleBuffer(silence) { [weak self] in self?.consumed(gd, mine) }
         }
         if forceInstant { BeatMeter.shared.feed(buf, at: startAt) }
-        node.scheduleBuffer(buf) { [weak self] in self?.consumed(dur) }
+        node.scheduleBuffer(buf) { [weak self] in self?.consumed(dur, mine) }
         if engine.isRunning && !node.isPlaying { node.play() }
     }
 
-    private func consumed(_ d: Double) {
-        lock.lock()
+    private var turn = 0
+    private func consumed(_ d: Double, _ of: Int) {
+        lock.lock(); defer { lock.unlock() }
+        guard of == turn else { return }
         queued = max(0, queued - d)
         if queued < 0.001 { emptyAt = Int64(CACurrentMediaTime() * 1_000_000) }
-        lock.unlock()
     }
 
     struct Info { var queued: Double; var drops: Int; var fills: Int; var output: String; var latency: Double; var rawLatency = 0.0; var codec: String; var rate: Double; var delay: Double; var hearing = true; var age50 = 0.0; var age95 = 0.0; var ageMax = 0.0; var gapMax = 0.0; var dry = 0.0 }
@@ -368,6 +370,7 @@ final class ScreenAudio {
     }
 
     private func stopNow() {
+        lock.lock(); turn += 1; lock.unlock()
         node.stop()
         if engine.isRunning { engine.stop() }
         format = nil
