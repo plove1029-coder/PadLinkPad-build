@@ -281,7 +281,7 @@ final class ScreenAudio {
                 drops += 1; lock.unlock(); return
             }
             if queued < 0.005 {
-                gap = min(max(want - a, 0), 300_000)
+                gap = min(max(want - a, 0), speakerLike ? 1_000_000 : 300_000)
                 if gap > 0 { fills += 1 }
             } else if instant && err < -80_000 {
                 gap = min(-err, 1_000_000); fills += 1

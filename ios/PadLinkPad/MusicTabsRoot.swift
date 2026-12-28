@@ -389,6 +389,18 @@ struct MusicRoot: View {
 }
 
 @available(iOS 18.0, *)
+private struct BarPlaceReader: ViewModifier {
+    @Environment(\.tabBarPlacement) private var now
+    @Binding var place: TabBarPlacement?
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear { place = now }
+            .onChange(of: now) { _, new in place = new }
+    }
+}
+
+@available(iOS 18.0, *)
 private struct MusicTabsModern: View {
     @Binding var pick: MusicRoot.Pick
     let open: (String?) -> Void
@@ -399,6 +411,11 @@ private struct MusicTabsModern: View {
     @Environment(\.horizontalSizeClass) private var size
     @AppStorage("musicTabCustomization") private var custom: TabViewCustomization
     private var wide: Bool { size == .regular }
+    @State private var barPlace: TabBarPlacement?
+    private func sectionName(_ group: String) -> String {
+        if barPlace == .topBar, case .nav(let g, let t) = pick, g == group { return t }
+        return group
+    }
     private var libItems: [LaptopMusic.NavItem] { music.nav.filter { $0.g == "보관함" } }
     private var lists: [LaptopMusic.NavItem] {
         let pinned = ["모든 플레이리스트", "즐겨찾는 노래"]
@@ -445,10 +462,10 @@ private struct MusicTabsModern: View {
             }
             .customizationID("music.search")
             if wide {
-                TabSection("보관함") {
+                TabSection(sectionName("보관함")) {
                     ForEach(libItems, id: \.self) { n in
                         Tab(n.t, systemImage: MusicBrowser.navSymbol(n), value: MusicRoot.Pick.nav(n.g, n.t)) {
-                            MusicStack { MusicPageView(source: .nav(n.g, n.t), title: n.t) }
+                            MusicStack { MusicPageView(source: .nav(n.g, n.t), title: n.t) }.modifier(BarPlaceReader(place: $barPlace))
                         }
                         .customizationID("music.nav.\(n.t)")
                         .defaultVisibility(.hidden, for: .tabBar)
@@ -456,10 +473,10 @@ private struct MusicTabsModern: View {
                 }
                 .customizationID("music.section.library.v2")
                 .defaultVisibility(.hidden, for: .tabBar)
-                TabSection("플레이리스트") {
+                TabSection(sectionName("플레이리스트")) {
                     ForEach(lists, id: \.self) { n in
                         Tab(value: MusicRoot.Pick.nav(n.g, n.t)) {
-                            MusicStack { MusicPageView(source: .nav(n.g, n.t), title: n.t) }
+                            MusicStack { MusicPageView(source: .nav(n.g, n.t), title: n.t) }.modifier(BarPlaceReader(place: $barPlace))
                         } label: {
                             Label {
                                 Text(n.t)

@@ -1023,6 +1023,25 @@ private struct RaiseToListen: ViewModifier {
     }
 }
 
+private struct ArtBreath<C: View>: View, Animatable {
+    var p: CGFloat
+    let side: CGFloat
+    let paused: CGFloat
+    let laid: CGFloat
+    @ViewBuilder let content: () -> C
+
+    var animatableData: CGFloat {
+        get { p }
+        set { p = newValue }
+    }
+
+    var body: some View {
+        content()
+            .scaleEffect(side * (paused + (1 - paused) * p) / max(laid, 1))
+            .shadow(color: .black.opacity(Double(0.22 + 0.18 * p)), radius: max(0, 14 + 14 * p), y: 6 + 8 * p)
+    }
+}
+
 struct MusicPlayer: View {
     @ObservedObject var music = LaptopMusic.shared
     @ObservedObject var speaker = Speaker.shared
@@ -1033,6 +1052,7 @@ struct MusicPlayer: View {
     let close: (Bool) -> Void
     @State private var tapPlaying: Bool?
     @State private var tapSeq = 0
+    @State private var breath: CGFloat = 1
     @State private var controlsHidden = false
     @State private var hideToken = 0
     @State private var touchStart: CGPoint = .zero
@@ -1131,6 +1151,7 @@ struct MusicPlayer: View {
         .environment(\.colorScheme, .dark)
         .autoHideHomeIndicator()
         .onAppear {
+            breath = shownPlaying ? 1 : 0
             music.watch(true)
             music.loadModes()
             switch Self.startPane {
@@ -1141,6 +1162,7 @@ struct MusicPlayer: View {
             Self.startPane = nil
         }
         .onDisappear { music.watch(false) }
+        .onChange(of: shownPlaying) { breathe($0) }
         .modifier(RaiseToListen(wake: wakeSpeaker))
         .onChange(of: playing) { p in
             if tapPlaying == p { tapPlaying = nil }
@@ -1552,6 +1574,7 @@ struct MusicPlayer: View {
     }
 
     private func togglePlay() {
+        MotionMeter.shared.watch(shownPlaying ? "표지 멈춤" : "표지 재생")
         tapPlaying = !shownPlaying
         tapSeq += 1
         let seq = tapSeq
@@ -1591,10 +1614,15 @@ struct MusicPlayer: View {
     }
 
     private func liveArtwork(_ side: CGFloat, pausedScale: CGFloat, matched: Bool = false) -> some View {
-        artwork(shownPlaying ? side : side * pausedScale, lifted: shownPlaying, matched: matched)
-            .animation(shownPlaying ? .spring(response: 0.5, dampingFraction: 0.6)
-                                    : .spring(response: 0.42, dampingFraction: 1), value: shownPlaying)
-            .frame(width: side, height: side)
+        let laid = shownPlaying ? side : side * pausedScale
+        return ArtBreath(p: breath, side: side, paused: pausedScale, laid: laid) {
+            artwork(laid, corner: 14 * laid / side, matched: matched)
+        }
+        .frame(width: side, height: side)
+    }
+
+    private func breathe(_ on: Bool) {
+        withAnimation(on ? .spring(response: 0.5, dampingFraction: 0.6) : .spring(response: 0.42, dampingFraction: 1)) { breath = on ? 1 : 0 }
     }
 
 
@@ -1899,7 +1927,7 @@ struct MusicPlayer: View {
         .accessibilityLabel(label)
     }
 
-    private func artwork(_ side: CGFloat, lifted: Bool = true, matched: Bool = false) -> some View {
+    private func artwork(_ side: CGFloat, corner: CGFloat, matched: Bool = false) -> some View {
         ZStack {
             Color.white.opacity(0.08)
             if let art = music.art {
@@ -1909,18 +1937,14 @@ struct MusicPlayer: View {
             }
         }
         .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
         .matchedArt(matched, artNS)
         .frame(width: side, height: side)
-        .shadow(color: .black.opacity(lifted ? 0.4 : 0.22), radius: lifted ? 28 : 14, y: lifted ? 14 : 6)
         .accessibilityHidden(true)
     }
 
     private var backdrop: some View {
-        ZStack {
-            FlowBackdrop(art: music.art, playing: playing)
-            LinearGradient(colors: [.black.opacity(0.1), .black.opacity(0.5)], startPoint: .top, endPoint: .bottom)
-        }
+        FlowBackdrop(art: music.art, playing: playing)
     }
 
     private func titleBlock(_ titleFont: Font, _ artistFont: Font, spacing: CGFloat, bleed: CGFloat = 0, actions: Bool = false) -> some View {
@@ -2042,10 +2066,7 @@ struct MusicPlayer: View {
                 sleepRow("노래 종료 시", "END")
                 sleepRow("끔", "OFF")
             } label: {
-                Label {
-                    Text("잠자기 타이머")
-                    if let left = music.sleepNote { Text(left) }
-                } icon: { Image(systemName: "moon.zzz") }
+                Label(music.sleepNote.map { "잠자기 타이머 · \($0)" } ?? "잠자기 타이머", systemImage: "moon.zzz")
             }
         }
     }

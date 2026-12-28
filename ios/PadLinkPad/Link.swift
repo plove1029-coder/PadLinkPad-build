@@ -413,8 +413,12 @@ final class Link: NSObject, ObservableObject {
         guard UIApplication.shared.isProtectedDataAvailable else { return }
         let pb = UIPasteboard.general
         let justUnlocked = Date().timeIntervalSince(unlockedAt) < 3
-        if !justUnlocked, UIApplication.shared.applicationState == .active { frontChange = pb.changeCount }
+        if !justUnlocked, UIApplication.shared.applicationState == .active || pb.changeCount > 0 { frontChange = pb.changeCount }
         guard Permissions.shared.done else { return }
+        if let l = late, l.front == pb.changeCount, lateTries < 5 {
+            lateTries += 1
+            putLate()
+        }
         guard pb.changeCount != lastChange else { return }
         let was = lastChange
         lastChange = pb.changeCount
@@ -1155,6 +1159,7 @@ final class Link: NSObject, ObservableObject {
         let at: Date
     }
     private var late: Late?
+    private var lateTries = 0
 
     private func settle(_ l: Late, seen: Int, before: Int) {
         let ok = lastChange != before
@@ -1164,7 +1169,7 @@ final class Link: NSObject, ObservableObject {
             frontChange = lastChange
             activity(l.done, text: l.isText)
         } else {
-            if late == nil { late = l }
+            if late == nil { late = l; lateTries = 0 }
             activity(l.failed, error: true, text: l.isText, quiet: UIApplication.shared.applicationState != .active)
         }
     }
