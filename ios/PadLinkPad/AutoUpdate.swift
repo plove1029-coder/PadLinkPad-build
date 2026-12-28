@@ -1,3 +1,4 @@
+import Network
 import UIKit
 
 enum AutoUpdate {
@@ -5,6 +6,7 @@ enum AutoUpdate {
     private static let triedKey = "autoUpdateTried"
 
     @MainActor static func run() async {
+        _ = wifi
         while !Task.isCancelled {
             try? await Task.sleep(nanoseconds: 5_000_000_000)
             await check()
@@ -12,8 +14,14 @@ enum AutoUpdate {
         }
     }
 
+    private static let wifi: NWPathMonitor = {
+        let m = NWPathMonitor(requiredInterfaceType: .wifi)
+        m.start(queue: .main)
+        return m
+    }()
+
     @MainActor private static func check() async {
-        guard UIApplication.shared.applicationState == .active, LanClient.shared.ready,
+        guard UIApplication.shared.applicationState == .active, LanClient.shared.ready, wifi.currentPath.status == .satisfied,
               let mine = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
               let data = try? await LanClient.shared.fetch("UPDATE \(mine)"),
               let r = try? JSONDecoder().decode(Reply.self, from: data),

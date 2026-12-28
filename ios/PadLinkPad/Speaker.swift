@@ -246,6 +246,8 @@ final class Speaker: ObservableObject {
     private func start() {
         guard task == nil else { return }
         dozing = false
+        goneAt = 0
+        aloneSince = nil
         status = "노트북에 연결하는 중이에요"
         detail = ""
         event("스피커로 쓰기 켬")
@@ -273,6 +275,7 @@ final class Speaker: ObservableObject {
                 }
                 await MainActor.run { self.closed() }
                 if Task.isCancelled { return }
+                if await MainActor.run(body: { self.dozeAlone() }) { return }
                 try? await Task.sleep(nanoseconds: wait * 1_000_000_000)
                 wait = min(wait * 2, 8)
             }
@@ -321,10 +324,28 @@ final class Speaker: ObservableObject {
         }
     }
 
+    private var goneAt: CFTimeInterval = 0
+    private var aloneSince: Date?
+
+    private func dozeAlone() -> Bool {
+        let now = CACurrentMediaTime()
+        if goneAt == 0 { goneAt = now }
+        guard on, !sending, !cutting, now - goneAt > 60,
+              !UIApplication.shared.isProtectedDataAvailable, UIApplication.shared.applicationState != .active,
+              Link.shared?.bleReady != true else { return false }
+        event("스피커로 쓰기: 노트북이 1분 넘게 없어 푹 쉼")
+        aloneSince = Date()
+        dozing = true
+        task = nil
+        audio.stop()
+        return true
+    }
+
     func wake(_ why: String) {
         guard dozing, on else { return }
         dozing = false
-        event("스피커로 쓰기: 깨어남(\(why))")
+        let alone = aloneSince.map { ", 노트북 없이 \(Int(-$0.timeIntervalSinceNow / 60))분 쉼" } ?? ""
+        event("스피커로 쓰기: 깨어남(\(why)\(alone))")
         guard let old = task else { start(); return }
         old.cancel()
         Task { @MainActor in
@@ -366,6 +387,7 @@ final class Speaker: ObservableObject {
     private func opened(_ send: @escaping (Data) -> Void) {
         sendRaw = send
         linked = true
+        goneAt = 0
         restored = false
         sent = [:]
         trimsDirty = true
