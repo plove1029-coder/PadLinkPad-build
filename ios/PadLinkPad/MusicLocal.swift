@@ -132,6 +132,40 @@ final class MusicLocal: ObservableObject {
         }.value
     }
 
+    static func rows(ofAlbum title: String, by who: String, whole: Bool) async -> [LaptopMusic.Item]? {
+        guard MPMediaLibrary.authorizationStatus() == .authorized else { return nil }
+        return await Task.detached { () -> [LaptopMusic.Item]? in
+            let query = MPMediaQuery.albums()
+            query.addFilterPredicate(MPMediaPropertyPredicate(value: title, forProperty: MPMediaItemPropertyAlbumTitle))
+            let singer = firstArtist(who)
+            let hits: [MPMediaItemCollection] = (query.collections ?? []).filter { c in
+                guard let m = c.representativeItem else { return false }
+                return firstArtist(m.albumArtist ?? m.artist ?? "") == singer
+            }
+            guard hits.count == 1, let album = hits.first else { return nil }
+            let songs: [MPMediaItem] = album.items.filter { $0.mediaType.contains(.music) }
+                .sorted { $0.albumTrackNumber < $1.albumTrackNumber }
+            let numbers: [Int] = songs.map { $0.albumTrackNumber }
+            guard let first = songs.first, numbers.allSatisfy({ $0 > 0 }), Set(numbers).count == numbers.count,
+                  songs.allSatisfy({ $0.discNumber <= 1 }) else { return nil }
+            if whole, first.albumTrackCount != songs.count { return nil }
+            let owner = first.albumArtist ?? ""
+            return songs.enumerated().map { (i, m) -> LaptopMusic.Item in
+                let artist = m.artist ?? ""
+                let sub = artist == owner ? "" : artist
+                return LaptopMusic.Item(i: i, t: m.title ?? "", s: sub, k: "song", d: clock(m.playbackDuration), a: nil,
+                                        n: m.albumTrackNumber, g: nil, e: m.isExplicitItem ? true : nil, u: nil)
+            }
+        }.value
+    }
+
+    private static func clock(_ time: TimeInterval) -> String? {
+        let secs = Int(time)
+        guard secs > 0 else { return nil }
+        return secs >= 3600 ? String(format: "%d:%02d:%02d", secs / 3600, secs / 60 % 60, secs % 60)
+            : String(format: "%d:%02d", secs / 60, secs % 60)
+    }
+
     static func same(_ a: LaptopMusic.Item, _ b: LaptopMusic.Item) -> Bool {
         key(a.t) == key(b.t) && firstArtist(a.s) == firstArtist(b.s)
     }
@@ -155,12 +189,7 @@ final class MusicLocal: ObservableObject {
                 guard let at else { return x }
                 let m = songs[at]
                 var y = x
-                let secs = Int(m.playbackDuration)
-                if secs >= 3600 {
-                    y.d = String(format: "%d:%02d:%02d", secs / 3600, secs / 60 % 60, secs % 60)
-                } else if secs > 0 {
-                    y.d = String(format: "%d:%02d", secs / 60, secs % 60)
-                }
+                if let d = clock(m.playbackDuration) { y.d = d }
                 if let img = m.artwork?.image(at: CGSize(width: 96, height: 96)),
                    let jpg = img.jpegData(compressionQuality: 0.8) {
                     y.a = "data:image/jpeg;base64," + jpg.base64EncodedString()

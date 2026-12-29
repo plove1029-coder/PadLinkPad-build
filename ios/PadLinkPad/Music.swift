@@ -3792,6 +3792,7 @@ struct MusicPageView: View {
         }
         if page == nil, case .open(_, let item) = source { page = Self.ahead(item); cover = Self.bigCover(item.a) }
         if wide, page == nil || items.isEmpty, let name = listName { preview(name) }
+        if page?.ctx == nil, page?.head?.k == "album", items.isEmpty, case .open(_, let item) = source { previewAlbum(item) }
         let cmd: String
         switch source {
         case .nav(let g, let t): cmd = "NAV \(LaptopMusic.b64("\(g)\u{1f}\(t)")) later"
@@ -3806,6 +3807,7 @@ struct MusicPageView: View {
                     guard let o = old["\(x.t)\u{1f}\(x.s)"] ?? shown.first(where: { $0.i == x.i && $0.t == x.t }) else { return x }
                     var y = x
                     if y.a == nil { y.a = o.a }
+                    if !shown.isEmpty, x.n != nil, let d = o.d { y.d = d }
                     return y
                 }
                 page = r
@@ -3858,6 +3860,14 @@ struct MusicPageView: View {
         }
     }
 
+    private func previewAlbum(_ item: LaptopMusic.Item) {
+        Task {
+            guard let rows = await MusicLocal.rows(ofAlbum: item.t, by: item.s, whole: item.k != "other") else { return }
+            guard !fresh, items.isEmpty else { return }
+            items = rows
+        }
+    }
+
     private func paint() async {
         guard coverHex == nil, wide, let u = cover, let res = try? await URLSession.shared.data(from: u), let img = UIImage(data: res.0) else { return }
         coverHex = MusicWeb.averageHex(img)
@@ -3870,7 +3880,10 @@ struct MusicPageView: View {
 
     private func playHeld() {
         guard fresh, let h = held, let ctx = page?.ctx else { return }
-        let same = items.filter { MusicLocal.same($0, h.item) }
+        let same = items.filter { x in
+            if let n = h.item.n { return x.n == n && MusicLocal.key(x.t) == MusicLocal.key(h.item.t) }
+            return MusicLocal.same(x, h.item)
+        }
         if let hit = same.first(where: { $0.s == h.item.s }) ?? same.first(where: { $0.i == h.item.i }) ?? (same.count == 1 ? same[0] : nil) {
             held = nil
             music.play(ctx: ctx, item: hit, how: h.how)

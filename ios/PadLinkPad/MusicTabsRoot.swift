@@ -459,7 +459,7 @@ private struct BarPlaceReader: View {
         return find(c.presentedViewController)
     }
 
-    static func settle(folded: Bool, want: [String: String]) {
+    static func settle(folded: Bool, want: [String: String]) async {
         let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap { $0.windows }
         guard let bar = windows.compactMap({ find($0.rootViewController) }).first else {
             event("음악 막대: 탭 막대를 못 찾음")
@@ -477,6 +477,61 @@ private struct BarPlaceReader: View {
             }
         }
         event("음악 막대: \(folded ? "접음" : "폄"), 묶음 글 \(seen.joined(separator: "·"))")
+        if folded { await redraw(bar, want: want) }
+    }
+
+    private static func redraw(_ bar: UITabBarController, want: [String: String]) async {
+        let names = want.filter { $0.key != $0.value }
+        func old() -> [UIView] { names.keys.flatMap { stale(bar.view.window, $0) } }
+        guard !names.isEmpty else { return }
+        guard !old().isEmpty else { return event("음악 막대: 뜬 글에 옛 이름 없음") }
+        let groups = bar.tabs.compactMap { $0 as? UITabGroup }
+        let steps: [(String, @MainActor () -> Void)] = [
+            ("글 다시 넣기", {
+                for g in groups where names.values.contains(g.title) {
+                    let t = g.title
+                    g.title = t + " "
+                    g.title = t
+                }
+            }),
+            ("막대 껐다 켜기", {
+                UIView.performWithoutAnimation {
+                    bar.setTabBarHidden(true, animated: false)
+                    bar.setTabBarHidden(false, animated: false)
+                }
+            }),
+            ("글자 직접", {
+                for (from, to) in names {
+                    for l in stale(bar.view.window, from).compactMap({ $0 as? UILabel }) {
+                        l.text = to
+                        l.invalidateIntrinsicContentSize()
+                        var up: UIView? = l.superview
+                        for _ in 0..<4 { up?.setNeedsLayout(); up = up?.superview }
+                    }
+                }
+            }),
+        ]
+        for (name, act) in steps {
+            act()
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            if Task.isCancelled { return }
+            if old().isEmpty { return event("음악 막대: 「\(name)」로 바뀜") }
+        }
+        let kinds = Set(old().map { String(describing: type(of: $0)) }).sorted().joined(separator: ", ")
+        event("음악 막대: 옛 이름이 그대로(\(kinds))")
+    }
+
+    private static func stale(_ root: UIView?, _ word: String) -> [UIView] {
+        guard let root else { return [] }
+        var found: [UIView] = []
+        func walk(_ v: UIView) {
+            guard !v.isHidden, v.alpha > 0.01, !(v is UINavigationBar) else { return }
+            let hit = (v as? UILabel)?.text == word || v.accessibilityLabel == word
+            if hit, v.bounds.width > 0, v.convert(v.bounds, to: nil).midY < 110 { found.append(v) }
+            for k in v.subviews { walk(k) }
+        }
+        walk(root)
+        return found
     }
 }
 
@@ -588,7 +643,7 @@ private struct MusicTabsModern: View {
         .task(id: barNames) {
             guard !last.isEmpty else { return }
             try? await Task.sleep(nanoseconds: 500_000_000)
-            if !Task.isCancelled { BarTitle.settle(folded: folded, want: barNames) }
+            if !Task.isCancelled { await BarTitle.settle(folded: folded, want: barNames) }
         }
         .tabViewSidebarBottomBar {
             if wide, let me = local.me {
