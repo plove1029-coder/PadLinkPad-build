@@ -47,6 +47,7 @@ final class LaptopMusic: ObservableObject {
     struct QueueToast: Equatable { let id = UUID(); let next: Bool }
     @Published var queueToast: QueueToast?
     private func toastQueued(_ next: Bool) {
+        DispatchQueue.main.async { self.queueSong = ""; self.cameFrom = nil }
         DispatchQueue.main.async { self.queueToast = QueueToast(next: next) }
     }
 
@@ -291,6 +292,8 @@ final class LaptopMusic: ObservableObject {
 
     func toggleShuffle() {
         shuffle.toggle()
+        queueSong = ""
+        cameFrom = nil
         loadModes("SHUFFLE")
     }
 
@@ -367,6 +370,17 @@ final class LaptopMusic: ObservableObject {
     private(set) var queueBusy: Int? { get { panel.queueBusy } set { panel.queueBusy = newValue } }
     private var queueSeq = 0
 
+    private var queueSong = ""
+    private var cameFrom: (song: String, forward: Bool, name: SongName)?
+
+    func neighbor(_ forward: Bool) -> SongName? {
+        guard expected == nil, !loadingPlay, let n = now, let title = n.title, !title.isEmpty else { return nil }
+        if !forward, position(at: Date()) > 3 { return SongName(title: title, artist: n.artistName) }
+        if let c = cameFrom, c.song == songKey, c.forward == forward { return c.name }
+        guard forward, repeatMode != "one", queueSong == songKey, let q = queue.first, !q.t.isEmpty else { return nil }
+        return SongName(title: q.t, artist: MusicResults.bare(q).components(separatedBy: " — ").first ?? "")
+    }
+
     private var queueDebounce: Task<Void, Never>?
 
     func loadQueue(keepNote: Bool = false) {
@@ -384,12 +398,14 @@ final class LaptopMusic: ObservableObject {
     private func fetchQueue() {
         queueSeq += 1
         let seq = queueSeq
+        let song = songKey
         Task {
             let r = try? await call("QUEUE", QueueReply.self)
             await MainActor.run {
                 guard self.queueSeq == seq else { return }
                 self.queueLoading = false
                 if let r = r, r.ok {
+                    self.queueSong = self.songKey == song ? song : ""
                     self.queueAuto = r.auto
                     self.autoLater = r.later == true
                     self.queue = r.items ?? []
@@ -774,12 +790,17 @@ final class LaptopMusic: ObservableObject {
     }
 
     func key(_ k: String) {
+        let left = songKey
+        let name = SongName(title: now?.title ?? "", artist: now?.artistName ?? "")
         Task {
             do {
                 let n = try await call("KEY \(k)", Now.self)
                 await MainActor.run {
                     if n.ok {
                         self.setNow(n, jump: true)
+                        if k == "next" || k == "prev", self.songKey != left, !name.title.isEmpty {
+                            self.cameFrom = (self.songKey, k == "prev", name)
+                        }
                         self.refresh()
                     } else { self.show(n.note ?? "지금은 조작할 수 없어요") }
                 }
@@ -2124,22 +2145,24 @@ struct MusicPlayer: View {
 
     private func titleBlock(_ titleFont: Font, _ artistFont: Font, spacing: CGFloat, bleed: CGFloat = 0, actions: Bool = false) -> some View {
         HStack(spacing: 5) {
-            VStack(alignment: .leading, spacing: spacing) {
-                MarqueeText(text: music.now?.title ?? "", font: titleFont, bleed: bleed)
-                    .id(music.now?.title ?? "")
-                MarqueeText(text: music.now?.artistName ?? "", font: artistFont, secondary: true, bleed: bleed)
-                    .id("\(music.now?.title ?? "")|\(music.now?.artistName ?? "")")
-                    .overlay {
-                        if let who = music.now?.artistName, !who.isEmpty {
-                            Menu { goButtons } label: { Color.clear.contentShape(Rectangle()) }
-                                .buttonStyle(.plain)
-                                .disabled(actBusy != nil)
-                                .accessibilityLabel(who)
-                                .accessibilityHint("앨범이나 아티스트로 이동")
-                        }
-                    }
+            TitleSwipe(now: SongName(title: music.now?.title ?? "", artist: music.now?.artistName ?? ""), spacing: spacing, bleed: bleed,
+                       beside: { music.neighbor($0) }, skip: { music.key($0 ? "next" : "prev") }) { song in
+                MarqueeText(text: song.title, font: titleFont, bleed: bleed)
+                    .id(song.title)
+                    .accessibilityAction(named: Text("다음 곡")) { music.key("next") }
+                    .accessibilityAction(named: Text("이전 곡")) { music.key("prev") }
+            } artist: { song in
+                MarqueeText(text: song.artist, font: artistFont, secondary: true, bleed: bleed)
+                    .id("\(song.title)|\(song.artist)")
+            } over: {
+                if let who = music.now?.artistName, !who.isEmpty {
+                    Menu { goButtons } label: { Color.clear.contentShape(Rectangle()) }
+                        .buttonStyle(.plain)
+                        .disabled(actBusy != nil)
+                        .accessibilityLabel(who)
+                        .accessibilityHint("앨범이나 아티스트로 이동")
+                }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
             if actions { titleActions.offset(x: 7) }
         }
     }

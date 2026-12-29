@@ -753,8 +753,16 @@ private struct MusicAccessoryBar: View {
         }
     }
 
-    private var subText: String { music.trouble.isEmpty ? music.shownArtist : music.trouble }
     private var idleText: String { music.trouble.isEmpty ? "재생 중이 아님" : music.trouble }
+
+    private func swipe<Title: View, Artist: View>(@ViewBuilder title: @escaping (SongName) -> Title,
+                                                  @ViewBuilder artist: @escaping (String) -> Artist) -> some View {
+        TitleSwipe(now: SongName(title: music.shownTitle, artist: music.shownArtist),
+                   beside: { music.neighbor($0) }, skip: { music.key($0 ? "next" : "prev") },
+                   title: title,
+                   artist: { artist(music.trouble.isEmpty ? $0.artist : music.trouble) },
+                   over: { EmptyView() })
+    }
 
     private func key(_ symbol: String, _ label: String, size: Font = .body, on: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
@@ -786,8 +794,11 @@ private struct MusicAccessoryBar: View {
                             if music.blankLoading {
                                 Text("로드 중…").font(.subheadline).lineLimit(1)
                             } else {
-                                MarqueeText(text: music.shownTitle, font: .subheadline)
-                                Text(subText).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+                                swipe { song in
+                                    MarqueeText(text: song.title, font: .subheadline).id(song.title)
+                                } artist: { sub in
+                                    Text(sub).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+                                }
                             }
                         }
                         Spacer(minLength: 0)
@@ -797,6 +808,8 @@ private struct MusicAccessoryBar: View {
                     .accessibilityElement(children: .combine)
                     .accessibilityAddTraits(.isButton)
                     .accessibilityHint("플레이어를 열어요")
+                    .accessibilityAction(named: Text("다음 곡")) { music.key("next") }
+                    .accessibilityAction(named: Text("이전 곡")) { music.key("prev") }
                 } else {
                     idleRow(art: 46)
                 }
@@ -832,9 +845,12 @@ private struct MusicAccessoryBar: View {
                     } else if music.blankLoading {
                         Text("로드 중…").font(Self.appFont(.subheadline, .semibold)).lineLimit(1)
                     } else {
-                        MarqueeText(text: music.shownTitle, font: Self.appFont(.subheadline, .semibold))
-                            .id(inline)
-                        Text(subText).font(Self.appFont(.caption1, .regular)).foregroundStyle(.secondary).lineLimit(1)
+                        swipe { song in
+                            MarqueeText(text: song.title, font: Self.appFont(.subheadline, .semibold))
+                                .id("\(inline)|\(song.title)")
+                        } artist: { sub in
+                            Text(sub).font(Self.appFont(.caption1, .regular)).foregroundStyle(.secondary).lineLimit(1)
+                        }
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -844,6 +860,8 @@ private struct MusicAccessoryBar: View {
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.isButton)
             .accessibilityHint("플레이어를 열어요")
+            .accessibilityAction(named: Text("다음 곡")) { music.key("next") }
+            .accessibilityAction(named: Text("이전 곡")) { music.key("prev") }
             Button { music.key("toggle") } label: {
                 Image(systemName: playing ? "pause.fill" : "play.fill").font(.title3)
                     .frame(width: 36, height: 36).contentShape(Rectangle())
