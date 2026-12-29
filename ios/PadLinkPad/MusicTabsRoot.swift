@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import UIKit
 
@@ -710,7 +711,7 @@ private struct MusicAccessoryBar: View {
 
     private var state: String { music.now?.state ?? "none" }
     private var hasTrack: Bool { state == "playing" || state == "paused" || music.loadingPlay }
-    private var playing: Bool { state == "playing" }
+    private var playing: Bool { music.shownPlays }
 
     var body: some View {
         if size == .regular && placement != .inline { pad.frame(height: 58).frame(maxWidth: 690) } else { phone }
@@ -727,7 +728,7 @@ private struct MusicAccessoryBar: View {
         }
     }
 
-    private var subText: String { music.trouble.isEmpty ? music.now?.artistName ?? "" : music.trouble }
+    private var subText: String { music.trouble.isEmpty ? music.shownArtist : music.trouble }
     private var idleText: String { music.trouble.isEmpty ? "재생 중이 아님" : music.trouble }
 
     private func key(_ symbol: String, _ label: String, size: Font = .body, on: Bool = false, action: @escaping () -> Void) -> some View {
@@ -751,16 +752,16 @@ private struct MusicAccessoryBar: View {
                     HStack(spacing: 10) {
                         ZStack {
                             Color.secondary.opacity(0.15)
-                            if let img = music.art, !music.loadingPlay { Image(uiImage: img).resizable().scaledToFill() }
+                            if let img = music.shownArt { Image(uiImage: img).resizable().scaledToFill() }
                         }
                         .frame(width: 46, height: 46)
                         .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                         .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 1) {
-                            if music.loadingPlay {
+                            if music.blankLoading {
                                 Text("로드 중…").font(.subheadline).lineLimit(1)
                             } else {
-                                MarqueeText(text: music.now?.title ?? "", font: .subheadline)
+                                MarqueeText(text: music.shownTitle, font: .subheadline)
                                 Text(subText).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
                             }
                         }
@@ -791,7 +792,7 @@ private struct MusicAccessoryBar: View {
             HStack(spacing: inline ? 8 : 9) {
                 ZStack {
                     Color.secondary.opacity(0.15)
-                    if let img = music.art, !music.loadingPlay {
+                    if let img = music.shownArt {
                         Image(uiImage: img).resizable().scaledToFill()
                     } else {
                         Image(systemName: "music.note").font(.footnote).foregroundStyle(.secondary)
@@ -803,10 +804,10 @@ private struct MusicAccessoryBar: View {
                 VStack(alignment: .leading, spacing: 1) {
                     if !hasTrack {
                         Text(idleText).font(Self.appFont(.subheadline, .semibold)).foregroundStyle(.secondary).lineLimit(1)
-                    } else if music.loadingPlay {
+                    } else if music.blankLoading {
                         Text("로드 중…").font(Self.appFont(.subheadline, .semibold)).lineLimit(1)
                     } else {
-                        MarqueeText(text: music.now?.title ?? "", font: Self.appFont(.subheadline, .semibold))
+                        MarqueeText(text: music.shownTitle, font: Self.appFont(.subheadline, .semibold))
                             .id(inline)
                         Text(subText).font(Self.appFont(.caption1, .regular)).foregroundStyle(.secondary).lineLimit(1)
                     }
@@ -1163,7 +1164,15 @@ struct MusicWebArt: View {
 
 struct MusicWebTap<L: View>: View {
     let item: MusicWeb.Item
+    var cover: String? = nil
+    var by: String? = nil
     @ViewBuilder let label: () -> L
+
+    private func play(_ u: String) {
+        let song = item.k == "song"
+        let art = item.a.flatMap { MusicWeb.art($0, 48, 48) } ?? MusicWeb.art(cover, 600, 600)
+        LaptopMusic.shared.playLink(u, title: song ? item.title : nil, artist: item.sub.isEmpty ? by ?? "" : item.sub, cover: art)
+    }
 
     var body: some View {
         Group {
@@ -1171,7 +1180,7 @@ struct MusicWebTap<L: View>: View {
                 NavigationLink(destination: MusicWebPage(url: u, title: item.title)) { label() }
             } else {
                 Button {
-                    if let u = item.u { LaptopMusic.shared.playLink(u) }
+                    if let u = item.u { play(u) }
                     else if let x = item.x { LaptopMusic.shared.homePlay(x) }
                 } label: { label() }
                     .accessibilityHint("노트북에서 재생해요")
@@ -1288,6 +1297,7 @@ struct MusicShelf: View {
     var albumArtist: String? = nil
     var album: String? = nil
     var focus: String? = nil
+    var cover: String? = nil
     @Environment(\.horizontalSizeClass) private var size
     private var wide: Bool { size == .regular }
     private var lead: CGFloat { MusicMetrics.lead(wide) }
@@ -1340,7 +1350,7 @@ struct MusicShelf: View {
         case "episode": columns(rows: max(section.r ?? 2, 1)) { episodeRow($0, last: $1) }
         case "live": live
         case "brick": MusicBrickGrid(items: items).padding(.horizontal, lead)
-        case "list": MusicWebList(items: items, numbered: numbered, albumArtist: albumArtist, album: album, focus: focus)
+        case "list": MusicWebList(items: items, numbered: numbered, albumArtist: albumArtist, album: album, focus: focus, cover: cover)
         default: MusicHScroll { ForEach(Array(items.enumerated()), id: \.offset) { _, it in card(it, ratio: 1) } }
         }
     }
@@ -1520,6 +1530,7 @@ struct MusicWebList: View {
     var albumArtist: String? = nil
     var album: String? = nil
     var focus: String? = nil
+    var cover: String? = nil
     @ObservedObject private var music = LaptopMusic.shared
     @Environment(\.horizontalSizeClass) private var size
     @Environment(\.musicAlbumBase) private var base
@@ -1547,7 +1558,7 @@ struct MusicWebList: View {
                 let lit = litAt == i
                 let shift = phoneAlbum && hasSub
                 HStack(alignment: phoneAlbum ? .firstTextBaseline : .center, spacing: 0) {
-                    MusicWebTap(item: it) {
+                    MusicWebTap(item: it, cover: cover, by: albumArtist) {
                         HStack(alignment: phoneAlbum ? .firstTextBaseline : .center, spacing: numbered ? 10 : 12) {
                             if numbered {
                                 Text(it.n.map { "\($0)" } ?? "\(i + 1)").font(.callout.monospacedDigit()).foregroundColor(gray(128, lit))
@@ -1723,7 +1734,8 @@ struct MusicWebPage: View {
                         .padding(.top, 20)
                 }
                 ForEach(Array(sections.enumerated()), id: \.offset) { i, s in
-                    MusicShelf(section: s, width: width, numbered: page?.head?.k == "album", albumArtist: page?.head?.s, album: page?.head?.t, focus: focus)
+                    MusicShelf(section: s, width: width, numbered: page?.head?.k == "album", albumArtist: page?.head?.s, album: page?.head?.t, focus: focus,
+                               cover: page?.head?.a)
                         .background(sh != nil && listAt.map { i > $0 } == true ? sh?.low : nil)
                     if s.k == "list", page?.head?.k == "album" {
                         let lines = MusicWeb.footer(page?.head?.f, durations: s.items.map { $0.dur })
@@ -1806,6 +1818,8 @@ struct MusicHeader: View {
     let sub: String
     let meta: String
     let cover: URL?
+    var small: URL? = nil
+    var holdMeta = false
     var playable = true
     var canShuffle = true
     var badge: String? = nil
@@ -1851,7 +1865,7 @@ struct MusicHeader: View {
         ZStack {
             RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color(.tertiarySystemFill))
             if let cover {
-                CoverImage(url: cover)
+                CoverImage(url: cover, small: small)
             } else {
                 Image(systemName: kind == "album" ? "square.stack" : "music.note.list").font(.system(size: 56)).foregroundStyle(.secondary)
             }
@@ -1884,7 +1898,7 @@ struct MusicHeader: View {
                     Spacer(minLength: 0)
                     Text(title).font(.title2.weight(.bold)).lineLimit(2)
                     if !sub.isEmpty { byline(Text(sub).font(.title2).foregroundStyle(kind == "album" ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary)).lineLimit(1)) }
-                    if !meta.isEmpty || badgeText != nil { metaLine.font(.subheadline).foregroundColor(.secondary).lineLimit(2).padding(.top, 6) }
+                    if showsMeta { metaLine.font(.subheadline).foregroundColor(.secondary).lineLimit(2).padding(.top, 6) }
                     Spacer(minLength: 0)
                     if playable {
                         HStack(spacing: 14) {
@@ -1933,7 +1947,9 @@ struct MusicHeader: View {
         }
     }
 
+    private var showsMeta: Bool { holdMeta || !meta.isEmpty || badgeText != nil }
     private var metaLine: Text {
+        if meta.isEmpty && badgeText == nil { return Text(" ") }
         var t = Text(MusicWeb.metaDots(meta))
         if let b = badgeText { t = meta.isEmpty ? b : t + Text(" · ") + b }
         return t
@@ -1966,7 +1982,7 @@ struct MusicHeader: View {
                 byline(Text(sub).font(.title3).foregroundColor(kind == "album" ? .primary : .secondary).multilineTextAlignment(.center))
                     .padding(.top, 3)
             }
-            if !meta.isEmpty || badgeText != nil {
+            if showsMeta {
                 phoneMeta.font(.caption.weight(.semibold))
                     .foregroundColor(base.map { MusicWeb.lift($0, 151) } ?? .primary.opacity(0.78))
                     .multilineTextAlignment(.center)
@@ -2076,6 +2092,33 @@ struct NowBars: View {
         } else {
             bars(Self.rest)
         }
+    }
+}
+
+final class NowMark: ObservableObject {
+    static let shared = NowMark()
+    @Published private(set) var title = ""
+    @Published private(set) var album = ""
+    @Published private(set) var plays = false
+    private var watch: AnyCancellable?
+
+    private init() {
+        read()
+        watch = LaptopMusic.shared.objectWillChange.receive(on: DispatchQueue.main).sink { [weak self] _ in self?.read() }
+    }
+
+    private func read() {
+        let m = LaptopMusic.shared
+        let t = m.shownTitle
+        let a = m.expected != nil ? "" : m.now?.albumName ?? ""
+        let p = m.shownPlays
+        if t != title { title = t }
+        if a != album { album = a }
+        if p != plays { plays = p }
+    }
+
+    func isOn(_ t: String, album name: String) -> Bool {
+        !title.isEmpty && t == title && (album.isEmpty || name.isEmpty || album == name)
     }
 }
 

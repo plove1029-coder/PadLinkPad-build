@@ -699,7 +699,7 @@ final class LaptopMusic: ObservableObject {
             let key = "\(n?.title ?? "")|\(n?.artist ?? "")"
             let playing = n?.state == "playing" || n?.state == "paused"
             let need = await MainActor.run { () -> Bool in
-                if !playing { self.art = nil; self.artKey = ""; self.artTryKey = ""; return false }
+                if !playing { self.art = nil; self.artKey = ""; self.artFor = ""; self.artTryKey = ""; return false }
                 if key == self.artKey { return false }
                 if key != self.artTryKey { self.artTryKey = key; self.artTries = 0 }
                 guard self.artTries < 8 else { return false }
@@ -717,6 +717,8 @@ final class LaptopMusic: ObservableObject {
                         self.art = img
                         self.artRaw = img == nil ? nil : raw
                     }
+                    self.artFor = img == nil ? "" : key
+                    self.settle()
                     if img == nil {
                         self.artKey = ""
                         if self.artTries <= 2 { DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.refresh() } }
@@ -734,7 +736,9 @@ final class LaptopMusic: ObservableObject {
         else { return false }
         if let q = items.first(where: { $0.name == "q" })?.value?.trimmingCharacters(in: .whitespacesAndNewlines), !q.isEmpty {
             show("")
-            loadingPlay = true
+            let before = nowKey
+            begin(nil, "", nil)
+            let seq = playSeq
             Task {
                 do {
                     let r = try await call("SAY \(Self.b64(q))", Page.self)
@@ -743,8 +747,7 @@ final class LaptopMusic: ObservableObject {
                     await MainActor.run { self.show("노트북에 연결할 수 없어요") }
                 }
                 refresh()
-                try? await Task.sleep(nanoseconds: 1_500_000_000)
-                await MainActor.run { self.loadingPlay = false }
+                await landed(from: before, seq)
             }
             return true
         }
@@ -754,7 +757,9 @@ final class LaptopMusic: ObservableObject {
         let link = String(raw[start.lowerBound...].prefix { !$0.isWhitespace })
         let next = items.contains { $0.name == "next" && $0.value == "1" }
         show(next ? "대기 목록에 추가하는 중이에요" : "", keep: next)
-        if !next { loadingPlay = true }
+        let before = nowKey
+        if !next { begin(nil, "", nil) }
+        let seq = playSeq
         Task {
             do {
                 let r = try await call("LINK \(Self.b64(link))\(next ? " next" : "")", Page.self)
@@ -763,8 +768,7 @@ final class LaptopMusic: ObservableObject {
                 await MainActor.run { self.show("노트북에 연결할 수 없어요") }
             }
             refresh()
-            try? await Task.sleep(nanoseconds: 1_500_000_000)
-            if !next { await MainActor.run { self.loadingPlay = false } }
+            if !next { await landed(from: before, seq) }
         }
         return true
     }
@@ -787,15 +791,20 @@ final class LaptopMusic: ObservableObject {
 
     enum PlayHow: String { case now, next, last }
 
-    func play(ctx: String, item: Item, how: PlayHow) {
+    func play(ctx: String, item: Item, how: PlayHow, by: String = "", cover: URL? = nil) {
         if how != .now { toastQueued(how == .next) }
-        request("PLAY \(ctx) \(item.i) \(how.rawValue) \(item.hint)" + (item.u.map { " \(Self.b64($0))" } ?? ""), loading: how == .now, fail: how == .now ? "재생할 수 없어요" : Self.cannotQueue)
+        let cmd = "PLAY \(ctx) \(item.i) \(how.rawValue) \(item.hint)" + (item.u.map { " \(Self.b64($0))" } ?? "")
+        let who = MusicResults.bare(item)
+        request(cmd, loading: how == .now, fail: how == .now ? "재생할 수 없어요" : Self.cannotQueue,
+                title: item.k == "song" ? item.t : nil, artist: who.isEmpty ? by : who, cover: item.a.flatMap { URL(string: $0) } ?? cover)
     }
 
     private static let cannotQueue = "대기 목록에 추가할 수 없어요"
 
-    func playAll(ctx: String, shuffle: Bool) {
-        request("ALL \(ctx) \(shuffle ? "shuffle" : "play")", loading: true, fail: "재생할 수 없어요")
+    func playAll(ctx: String, shuffle: Bool, first: Item? = nil, by: String = "", cover: URL? = nil) {
+        let f = shuffle ? nil : first
+        request("ALL \(ctx) \(shuffle ? "shuffle" : "play")", loading: true, fail: "재생할 수 없어요",
+                title: f?.t, artist: f.map { $0.s.isEmpty ? by : $0.s } ?? "", cover: f?.a.flatMap { URL(string: $0) } ?? cover)
     }
 
     func queueAll(ctx: String, next: Bool) {
@@ -803,11 +812,11 @@ final class LaptopMusic: ObservableObject {
         request("ALL \(ctx) \(next ? "next" : "last")", loading: false, fail: Self.cannotQueue)
     }
 
-    func playLink(_ url: String, how: String = "now") {
+    func playLink(_ url: String, how: String = "now", title: String? = nil, artist: String = "", cover: URL? = nil) {
         let queued = how == "next" || how == "last"
         if queued { toastQueued(how == "next") }
         request("LINK \(Self.b64(url))\(how == "now" ? "" : " \(how)")", loading: how == "now" || how == "shuffle" || how == "station",
-                fail: queued ? Self.cannotQueue : "재생할 수 없어요")
+                fail: queued ? Self.cannotQueue : "재생할 수 없어요", title: how == "now" ? title : nil, artist: artist, cover: cover)
     }
 
     func homePlay(_ key: String) {
@@ -854,8 +863,74 @@ final class LaptopMusic: ObservableObject {
         }
     }
 
-    private func request(_ cmd: String, loading: Bool, fail: String) {
-        if loading { loadingPlay = true }
+    struct Expected {
+        let title: String
+        let artist: String
+        var art: UIImage?
+    }
+    @Published private(set) var expected: Expected?
+    private var playSeq = 0
+    private var artFor = ""
+    private var nowKey: String { "\(now?.title ?? "")|\(now?.artist ?? "")" }
+
+    var shownTitle: String { expected?.title ?? now?.title ?? "" }
+    var shownArtist: String { expected?.artist ?? now?.artistName ?? "" }
+    var shownArt: UIImage? { expected != nil ? expected?.art : loadingPlay ? nil : art }
+    var shownPlays: Bool { expected != nil || now?.state == "playing" }
+    var blankLoading: Bool { loadingPlay && expected == nil }
+
+    private func begin(_ title: String?, _ artist: String, _ cover: URL?) {
+        playSeq += 1
+        loadingPlay = true
+        guard let title, !title.isEmpty else { expected = nil; return }
+        let seq = playSeq
+        let by = artist.components(separatedBy: " — ").first ?? artist
+        let seen = cover.flatMap { CoverImage.seen($0) }
+        expected = Expected(title: title, artist: by, art: seen)
+        guard seen == nil, let cover else { return }
+        Task {
+            guard let res = try? await URLSession.shared.data(from: cover), let img = UIImage(data: res.0) else { return }
+            await MainActor.run { if self.playSeq == seq { self.expected?.art = img } }
+        }
+    }
+
+    private func landed(from before: String, _ seq: Int) async {
+        let limit: Double = await MainActor.run { self.expected == nil ? 1.5 : 4 }
+        let end = Date().addingTimeInterval(limit)
+        while Date() < end {
+            let done = await MainActor.run { () -> Bool in
+                guard self.playSeq == seq else { return true }
+                let mine = self.expected != nil && self.expected?.title == self.now?.title
+                if self.now?.state == "playing", mine || self.nowKey != before { return true }
+                if !self.nowBusy { self.refresh() }
+                return false
+            }
+            if done { break }
+            try? await Task.sleep(nanoseconds: 200_000_000)
+        }
+        await MainActor.run {
+            guard self.playSeq == seq else { return }
+            self.loadingPlay = false
+            self.settle()
+        }
+        try? await Task.sleep(nanoseconds: 3_000_000_000)
+        await MainActor.run { if self.playSeq == seq, self.expected != nil { self.expected = nil } }
+    }
+
+    private func settle() {
+        if expected != nil, !loadingPlay, artFor == nowKey { expected = nil }
+    }
+
+    private func giveUp(_ seq: Int) {
+        guard playSeq == seq else { return }
+        expected = nil
+        loadingPlay = false
+    }
+
+    private func request(_ cmd: String, loading: Bool, fail: String, title: String? = nil, artist: String = "", cover: URL? = nil) {
+        let before = nowKey
+        if loading { begin(title, artist, cover) }
+        let seq = playSeq
         Task {
             var why: String?
             do {
@@ -864,10 +939,13 @@ final class LaptopMusic: ObservableObject {
             } catch {
                 why = "노트북에 연결할 수 없어요"
             }
-            await MainActor.run { self.failure = why }
+            let failed = why
+            await MainActor.run {
+                self.failure = failed
+                if loading, failed != nil { self.giveUp(seq) }
+            }
             refresh()
-            try? await Task.sleep(nanoseconds: 1_500_000_000)
-            await MainActor.run { self.loadingPlay = false }
+            if loading, failed == nil { await landed(from: before, seq) }
         }
     }
 
@@ -967,8 +1045,8 @@ struct NowPlayingRow: View {
     var card = false
     let open: () -> Void
 
-    private var playing: Bool { music.now?.state == "playing" }
-    private var artist: String { !card && !music.trouble.isEmpty ? music.trouble : music.now?.artistName ?? "" }
+    private var playing: Bool { music.shownPlays }
+    private var artist: String { !card && !music.trouble.isEmpty ? music.trouble : music.shownArtist }
     private var titleFont: Font { card ? .body : .subheadline.weight(.semibold) }
 
     private func key(_ symbol: String) -> some View {
@@ -982,7 +1060,7 @@ struct NowPlayingRow: View {
             HStack(spacing: 12) {
                 ZStack {
                     Color.secondary.opacity(0.15)
-                    if let img = music.art, !music.loadingPlay {
+                    if let img = music.shownArt {
                         Image(uiImage: img).resizable().scaledToFill()
                     } else {
                         Image(systemName: "music.note").foregroundStyle(.secondary)
@@ -991,11 +1069,11 @@ struct NowPlayingRow: View {
                 .frame(width: art, height: art)
                 .clipShape(RoundedRectangle(cornerRadius: art * 0.16, style: .continuous))
                 .accessibilityHidden(true)
-                if music.loadingPlay {
+                if music.blankLoading {
                     Text("로드 중…").font(titleFont).lineLimit(1)
                 } else {
                     VStack(alignment: .leading, spacing: card ? UI.line : 2) {
-                        Text(music.now?.title ?? "").font(titleFont).lineLimit(1)
+                        Text(music.shownTitle).font(titleFont).lineLimit(1)
                         if !artist.isEmpty {
                             Text(artist).font(card ? .subheadline : .caption).foregroundStyle(.secondary).lineLimit(1)
                         }
@@ -1260,8 +1338,8 @@ struct MusicPlayer: View {
             .simultaneousGesture(lyricsTouch(geo.size.height), including: lyricsOn ? .all : .subviews)
             }
         }
-        .animation(.spring(response: 0.5, dampingFraction: 0.9), value: lyricsOn)
-        .animation(.spring(response: 0.5, dampingFraction: 0.9), value: showQueue)
+        .animation(.spring(response: 0.29, dampingFraction: 1), value: lyricsOn)
+        .animation(.spring(response: 0.29, dampingFraction: 1), value: showQueue)
         .background(backdrop.ignoresSafeArea())
         .background(PullToClose { close(false) })
         .environment(\.colorScheme, .dark)
@@ -2592,12 +2670,29 @@ struct MarqueeText: View {
 }
 
 
+private struct TrackNumber: View {
+    let item: LaptopMusic.Item
+    let album: String
+    @ObservedObject private var mark = NowMark.shared
+
+    var body: some View {
+        let on = mark.isOn(item.t, album: album)
+        Text(item.n.map(String.init) ?? "").font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+            .lineLimit(1).fixedSize()
+            .opacity(on ? 0 : 1)
+            .frame(width: 18)
+            .overlay { if on { NowBars(moving: mark.plays) } }
+            .overlay(alignment: .leading) { if item.pop == true && !on { MusicRow.popDot } }
+    }
+}
+
 struct MusicRow: View {
     let item: LaptopMusic.Item
     var numbered = false
     var padList = false
     var tableWidth: CGFloat? = nil
     var part: MusicLocal.SongPart? = nil
+    var album = ""
 
     private var artSize: CGFloat { padList || tableWidth != nil ? 48 : Self.art }
     private var titleWidth: CGFloat? {
@@ -2629,10 +2724,7 @@ struct MusicRow: View {
         HStack(spacing: numbered ? 10 : 12) {
             Group {
                 if numbered {
-                    Text(item.n.map(String.init) ?? "").font(.callout.monospacedDigit()).foregroundStyle(.secondary)
-                        .lineLimit(1).fixedSize()
-                        .frame(width: 18)
-                        .overlay(alignment: .leading) { if item.pop == true { Self.popDot } }
+                    TrackNumber(item: item, album: album)
                 } else {
                     let cover = ZStack {
                         Color(.tertiarySystemFill)
@@ -2760,6 +2852,9 @@ struct MusicItems: View {
     var tableWidth: CGFloat? = nil
     var hold: ((LaptopMusic.Item, LaptopMusic.PlayHow) -> Void)? = nil
     var waiting: Int? = nil
+    var cover: URL? = nil
+    var by = ""
+    var album = ""
     private let music = LaptopMusic.shared
     @ObservedObject var local = MusicLocal.shared
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -2768,7 +2863,7 @@ struct MusicItems: View {
     private func act(_ item: LaptopMusic.Item, _ how: LaptopMusic.PlayHow) {
         onPick?(item)
         if let hold { return hold(item, how) }
-        if item.k == "station", let u = item.u { music.playLink(u) } else { music.play(ctx: ctx, item: item, how: how) }
+        if item.k == "station", let u = item.u { music.playLink(u) } else { music.play(ctx: ctx, item: item, how: how, by: by, cover: cover) }
     }
 
     var body: some View {
@@ -2778,7 +2873,7 @@ struct MusicItems: View {
                 HStack(spacing: tableWidth == nil ? 12 : 0) {
                     Button { act(item,.now) } label: {
                         MusicRow(item: item, numbered: numbered && item.n != nil, padList: padList, tableWidth: tableWidth,
-                                 part: tableWidth == nil ? nil : local.songPart(item)).contentShape(Rectangle())
+                                 part: tableWidth == nil ? nil : local.songPart(item), album: album).contentShape(Rectangle())
                     }
                         .buttonStyle(.plain)
                         .accessibilityHint("노트북에서 재생해요")
@@ -3238,7 +3333,9 @@ struct MusicBrowser: View {
     private func redo(_ p: RecentPick, _ how: LaptopMusic.PlayHow) {
         if let u = p.u {
             remember(p.item(), q: p.q)
-            if p.k == "song" || p.k == "station" { music.playLink(u, how: how.rawValue) } else { openTarget = ("", p.item()); opening = true }
+            if p.k == "song" || p.k == "station" {
+                music.playLink(u, how: how.rawValue, title: p.k == "song" ? p.t : nil, artist: p.s, cover: p.a.flatMap { URL(string: $0) })
+            } else { openTarget = ("", p.item()); opening = true }
             return
         }
         pending = (p, how)
@@ -3510,16 +3607,28 @@ struct MusicBrowser: View {
         guessing = Task { @MainActor in
             try? await Task.sleep(nanoseconds: 250_000_000)
             guard !Task.isCancelled else { return }
-            let hints = (try? await music.call("HINT \(LaptopMusic.b64(q))", LaptopMusic.Hints.self))?.terms ?? []
-            guard !Task.isCancelled else { return }
+            let finding: Task<LaptopMusic.Page?, Never>? = early != nil && earlyTerm == q ? nil : Task { await find(q) }
+            let hints = await withTaskCancellationHandler {
+                (try? await music.call("HINT \(LaptopMusic.b64(q))", LaptopMusic.Hints.self))?.terms ?? []
+            } onCancel: { finding?.cancel() }
+            guard !Task.isCancelled else { finding?.cancel(); return }
             terms = hints
-            let term = hints.first ?? q
-            if early != nil, earlyTerm == term { return }
-            let found = try? await music.call("FIND \(LaptopMusic.b64(term))", LaptopMusic.Page.self)
+            guard let job = finding else { return }
+            var term = q
+            var found = await withTaskCancellationHandler { await job.value } onCancel: { job.cancel() }
+            if !Task.isCancelled, found == nil, let first = hints.first, first != q {
+                term = first
+                found = await find(first)
+            }
             guard !Task.isCancelled else { return }
-            early = found?.ok == true ? found : nil
+            early = found
             earlyTerm = term
         }
+    }
+
+    private func find(_ term: String) async -> LaptopMusic.Page? {
+        guard let r = try? await music.call("FIND \(LaptopMusic.b64(term))", LaptopMusic.Page.self), r.ok else { return nil }
+        return r
     }
 
     private func search() {
@@ -3571,6 +3680,7 @@ final class MusicPageCache {
         let items: [LaptopMusic.Item]
         let cover: String?
         let coverHex: String?
+        var url: String? = nil
         let at: Date
     }
     private static let most = 40
@@ -3634,6 +3744,7 @@ struct MusicPageView: View {
     @State private var gridGo = false
     @State private var web: MusicWeb.Page?
     @State private var webURL: String?
+    @State private var noWeb = false
     @State private var shareURL: URL?
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.colorScheme) private var scheme
@@ -3657,7 +3768,16 @@ struct MusicPageView: View {
     private var padList: Bool { wide && page?.head?.k == "playlist" }
     private var related: [MusicWeb.Section] { (web?.sections ?? []).filter { $0.k != "list" && !$0.items.isEmpty } }
     private var shownItems: [LaptopMusic.Item] {
-        guard page?.head?.k == "album", let list = web?.sections?.first(where: { $0.k == "list" }) else { return items }
+        guard page?.head?.k == "album" else { return items }
+        guard let list = web?.sections?.first(where: { $0.k == "list" }) else {
+            let by = headArtist
+            return by.isEmpty ? items : items.map { x in
+                guard x.s == by else { return x }
+                var y = x
+                y.s = ""
+                return y
+            }
+        }
         var subs: [Int: String] = [:]
         for (i, w) in list.items.enumerated() { subs[w.n ?? i + 1] = w.sub }
         let albumArtist = web?.head?.s ?? ""
@@ -3789,7 +3909,8 @@ struct MusicPageView: View {
                 } else {
                     MusicItems(ctx: page?.ctx ?? "", items: shownItems, numbered: page?.head?.k == "album",
                                rowBackground: deepTop.map { _ in Color.clear }, hideLastLine: !footer.isEmpty && end, padList: padList,
-                               tableWidth: tableWidth, hold: early ? { hold($0, $1) } : nil, waiting: held?.item.i)
+                               tableWidth: tableWidth, hold: early ? { hold($0, $1) } : nil, waiting: held?.item.i,
+                               cover: cover, by: headArtist, album: page?.head?.t ?? "")
                 }
                 if (fresh || early && page?.head?.k != "album") && !end && problem.isEmpty {
                     HStack(spacing: 12) {
@@ -3844,7 +3965,7 @@ struct MusicPageView: View {
         .toolbar {
             ToolbarItemGroup(placement: .navigationBarTrailing) {
                 if let p = page, p.head == nil, p.all == true {
-                    Button { music.playAll(ctx: p.ctx ?? "", shuffle: false) } label: { Image(systemName: "play.fill") }
+                    Button { music.playAll(ctx: p.ctx ?? "", shuffle: false, first: items.first { $0.k == "song" }, cover: cover) } label: { Image(systemName: "play.fill") }
                         .accessibilityLabel("재생")
                     Button { music.playAll(ctx: p.ctx ?? "", shuffle: true) } label: { Image(systemName: "shuffle") }
                         .accessibilityLabel("임의 재생")
@@ -3856,6 +3977,11 @@ struct MusicPageView: View {
                         MusicListMore(url: u, share: { shareURL = url },
                                       tracks: web?.sections?.first { $0.k == "list" }?.items ?? [], albumArtist: web?.head?.s)
                     }
+                } else if webComing {
+                    Button {} label: { Image(systemName: "square.and.arrow.up") }.disabled(true)
+                        .accessibilityLabel("공유")
+                    Button {} label: { Image(systemName: "ellipsis") }.disabled(true)
+                        .accessibilityLabel("더 보기")
                 } else if padList, let p = page {
                     if let url = localShare {
                         Button { shareURL = url } label: { Image(systemName: "square.and.arrow.up") }
@@ -3908,9 +4034,11 @@ struct MusicPageView: View {
             items = old.items
             cover = old.cover.flatMap { URL(string: $0) }
             coverHex = old.coverHex
+            if webURL == nil { webURL = old.url }
             Task { await applyLocal() }
         }
         if page == nil, case .open(_, let item) = source { page = Self.ahead(item); cover = Self.bigCover(item.a) }
+        if web == nil, page?.head?.k == "album" { Task { await findWeb() } }
         if wide, page == nil || items.isEmpty, let name = listName { preview(name) }
         if page?.ctx == nil, page?.head?.k == "album", items.isEmpty, case .open(_, let item) = source { previewAlbum(item) }
         let cmd: String
@@ -3994,8 +4122,14 @@ struct MusicPageView: View {
         coverHex = MusicWeb.averageHex(img)
     }
 
+    private var headArtist: String { page?.head?.k == "album" ? page?.head?.s ?? "" : "" }
+
+    private func playList(_ ctx: String, _ shuffle: Bool) {
+        music.playAll(ctx: ctx, shuffle: shuffle, first: items.first { $0.k == "song" }, by: headArtist, cover: cover)
+    }
+
     private func startAll(shuffle: Bool) {
-        if let ctx = page?.ctx { return music.playAll(ctx: ctx, shuffle: shuffle) }
+        if let ctx = page?.ctx { return playList(ctx, shuffle) }
         held = nil
         heldAll = shuffle
         if fresh { playHeld() } else if !loading { Task { await load() } }
@@ -4010,7 +4144,7 @@ struct MusicPageView: View {
     private func playHeld() {
         if fresh, let shuffle = heldAll {
             heldAll = nil
-            if let ctx = page?.ctx, page?.all == true { music.playAll(ctx: ctx, shuffle: shuffle) } else { music.failure = "재생할 수 없어요" }
+            if let ctx = page?.ctx, page?.all == true { playList(ctx, shuffle) } else { music.failure = "재생할 수 없어요" }
             return
         }
         guard fresh, let h = held, let ctx = page?.ctx else { return }
@@ -4020,7 +4154,7 @@ struct MusicPageView: View {
         }
         if let hit = same.first(where: { $0.s == h.item.s }) ?? same.first(where: { $0.i == h.item.i }) ?? (same.count == 1 ? same[0] : nil) {
             held = nil
-            music.play(ctx: ctx, item: hit, how: h.how)
+            music.play(ctx: ctx, item: hit, how: h.how, by: headArtist, cover: cover)
         } else if end || !problem.isEmpty || h.tries >= 5 {
             held = nil
             music.failure = "노트북 목록에서 「\(h.item.t)」을 찾을 수 없어요"
@@ -4039,22 +4173,45 @@ struct MusicPageView: View {
         }
         let bare = LaptopMusic.Page(ok: true, ctx: p.ctx, title: p.title, all: p.all, end: p.end, items: nil, note: nil, head: p.head)
         let big = cover?.absoluteString
-        await MusicPageCache.shared.put(source.key, .init(page: bare, items: first, cover: big?.hasPrefix("data:") == true ? nil : big, coverHex: coverHex, at: Date()))
+        await MusicPageCache.shared.put(source.key, .init(page: bare, items: first, cover: big?.hasPrefix("data:") == true ? nil : big, coverHex: coverHex, url: webURL, at: Date()))
     }
 
     private func loadArt() async {
-        guard let ctx = page?.ctx,
-              let r = try? await music.call("PAGEART \(ctx)", LaptopMusic.PageArt.self), r.ok else { return }
+        guard let ctx = page?.ctx else { return }
+        guard let r = try? await music.call("PAGEART \(ctx)", LaptopMusic.PageArt.self), r.ok else {
+            if webURL == nil { noWeb = true }
+            return
+        }
         if let c = r.cover { cover = URL(string: c) }
         await paint()
         for row in r.items ?? [] { rowArt[row.i] = row.a }
         items = items.map { var x = $0; if x.a == nil { x.a = rowArt[x.i] }; return x }
+        if webURL == nil { webURL = r.url }
+        noWeb = webURL == nil
         await remember()
-        if web == nil, let u = r.url {
-            webURL = u
-            if let w = try? await MusicWebStore.shared.page(u), w.ok { web = w }
-        }
+        if web == nil, let u = webURL, let w = try? await MusicWebStore.shared.page(u), w.ok, web == nil { web = w }
     }
+
+    private func findWeb() async {
+        if webURL == nil, let h = page?.head {
+            let q = LaptopMusic.b64("\(h.t) \(h.s)")
+            guard let r = try? await music.call("FIND \(q)", LaptopMusic.Page.self), r.ok else { return }
+            let hit = (r.items ?? []).first { Self.sameAlbum($0, h) }
+            if webURL == nil, let u = hit?.u { webURL = u }
+        }
+        guard web == nil, let u = webURL else { return }
+        if let w = try? await MusicWebStore.shared.page(u), w.ok, web == nil { web = w }
+    }
+
+    private static func sameAlbum(_ x: LaptopMusic.Item, _ h: LaptopMusic.Head) -> Bool {
+        guard x.k == "album", x.u != nil, !h.s.isEmpty else { return false }
+        func plain(_ s: String) -> String { s.lowercased().filter { !$0.isWhitespace } }
+        let first = h.s.components(separatedBy: CharacterSet(charactersIn: ",&")).first ?? h.s
+        let who = plain(first)
+        return !who.isEmpty && plain(x.t) == plain(h.t) && plain(x.s).contains(who)
+    }
+
+    private var webComing: Bool { page?.head?.k == "album" && webURL == nil && !noWeb && problem.isEmpty }
 
     private func applyLocal() async {
         guard padList else { return }
@@ -4093,8 +4250,18 @@ struct MusicPageView: View {
         }
     }
 
+    private func headMeta(_ h: LaptopMusic.Head) -> String {
+        h.m.isEmpty && h.k == "album" ? web?.head?.m ?? "" : h.m
+    }
+    private var smallCover: URL? {
+        guard case .open(_, let x) = source, let a = x.a else { return nil }
+        if let cell = URL(string: a.replacingOccurrences(of: "/120x120", with: "/400x400")), CoverImage.seen(cell) != nil { return cell }
+        return URL(string: a)
+    }
+
     @ViewBuilder private func header(_ p: LaptopMusic.Page, _ h: LaptopMusic.Head) -> some View {
-        MusicHeader(kind: h.k, title: localName ?? h.t, sub: web?.head?.s ?? localAuthor ?? h.s, meta: h.m, cover: cover, playable: p.all == true || p.ctx == nil,
+        MusicHeader(kind: h.k, title: localName ?? h.t, sub: web?.head?.s ?? localAuthor ?? h.s, meta: headMeta(h), cover: cover, small: smallCover,
+                    holdMeta: h.k == "album", playable: p.all == true || p.ctx == nil,
                     badge: web?.head?.b, ink: deep,
                     add: { await music.addToLibrary(ctx: p.ctx ?? "") },
                     opening: p.ctx == nil, waiting: heldAll,
@@ -4466,13 +4633,16 @@ private struct LyricRows: View {
 
 struct CoverImage: View {
     let url: URL
+    var small: URL? = nil
     @State private var image: UIImage?
+    private var ready: UIImage? { image ?? Self.seen(url) ?? small.flatMap { Self.seen($0) } }
     private static let cache = NSCache<NSURL, UIImage>()
+    static func seen(_ url: URL) -> UIImage? { cache.object(forKey: url as NSURL) }
 
     var body: some View {
         Color.clear
             .overlay {
-                if let image { Image(uiImage: image).resizable().scaledToFill() }
+                if let img = ready { Image(uiImage: img).resizable().scaledToFill() }
             }
             .clipped()
             .task(id: url) { await load() }
