@@ -2129,9 +2129,17 @@ struct MusicPlayer: View {
                     .id(music.now?.title ?? "")
                 MarqueeText(text: music.now?.artistName ?? "", font: artistFont, secondary: true, bleed: bleed)
                     .id("\(music.now?.title ?? "")|\(music.now?.artistName ?? "")")
+                    .overlay {
+                        if let who = music.now?.artistName, !who.isEmpty {
+                            Menu { goButtons } label: { Color.clear.contentShape(Rectangle()) }
+                                .buttonStyle(.plain)
+                                .disabled(actBusy != nil)
+                                .accessibilityLabel(who)
+                                .accessibilityHint("앨범이나 아티스트로 이동")
+                        }
+                    }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityElement(children: .combine)
             if actions { titleActions.offset(x: 7) }
         }
     }
@@ -2144,6 +2152,19 @@ struct MusicPlayer: View {
     @State private var actNote = ""
     @State private var shareURL: URL?
     @State private var lyricShare: LyricShare?
+
+    @ViewBuilder private var goButtons: some View {
+        if let album = music.now?.albumName, !album.isEmpty {
+            Button { act("album") } label: {
+                Label { Text("앨범으로 이동"); Text(album) } icon: { Image(systemName: "square.stack") }
+            }
+        }
+        if let who = music.now?.artistName, !who.isEmpty {
+            Button { act("artist") } label: {
+                Label { Text("아티스트로 이동"); Text(who) } icon: { Image(systemName: "music.mic") }
+            }
+        }
+    }
 
     private var titleActions: some View {
         let fav = music.favorite
@@ -2166,16 +2187,7 @@ struct MusicPlayer: View {
                     Button { act("link") } label: { Label("공유", systemImage: "square.and.arrow.up") }
                 }
                 Button { act("station") } label: { Label("스테이션 생성", systemImage: "dot.radiowaves.left.and.right") }
-                if let album = music.now?.albumName, !album.isEmpty {
-                    Button { act("album") } label: {
-                        Label { Text("앨범으로 이동"); Text(album) } icon: { Image(systemName: "square.stack") }
-                    }
-                }
-                if let who = music.now?.artistName, !who.isEmpty {
-                    Button { act("artist") } label: {
-                        Label { Text("아티스트로 이동"); Text(who) } icon: { Image(systemName: "music.mic") }
-                    }
-                }
+                goButtons
                 if music.lyricsToShare != nil {
                     Button { lyricShare = music.lyricsToShare } label: { Label("가사 공유", systemImage: "quote.bubble") }
                 }
