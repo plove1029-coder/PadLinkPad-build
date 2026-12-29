@@ -4236,11 +4236,15 @@ struct MusicPageView: View {
     }
 
     private static func sameAlbum(_ x: LaptopMusic.Item, _ h: LaptopMusic.Head) -> Bool {
-        guard x.k == "album", x.u != nil, !h.s.isEmpty else { return false }
+        x.k == "album" && x.u != nil && sameAlbum(x.t, x.s, h)
+    }
+
+    private static func sameAlbum(_ title: String, _ by: String, _ h: LaptopMusic.Head) -> Bool {
+        guard !h.s.isEmpty else { return false }
         func plain(_ s: String) -> String { s.lowercased().filter { !$0.isWhitespace } }
         let first = h.s.components(separatedBy: CharacterSet(charactersIn: ",&")).first ?? h.s
         let who = plain(first)
-        return !who.isEmpty && plain(x.t) == plain(h.t) && plain(x.s).contains(who)
+        return !who.isEmpty && plain(title) == plain(h.t) && plain(by).contains(who)
     }
 
     private var webComing: Bool { page?.head?.k == "album" && webURL == nil && !noWeb && problem.isEmpty }
@@ -4284,8 +4288,15 @@ struct MusicPageView: View {
     }
 
     private func headMeta(_ h: LaptopMusic.Head) -> String {
-        guard h.m.isEmpty, h.k == "album" || h.k == "playlist" else { return h.m }
-        return (h.k == "playlist" ? localNote : nil) ?? web?.head?.m ?? ""
+        guard h.m.isEmpty, h.k == "album" || h.k == "playlist" else { return released(h.m, h) }
+        return released((h.k == "playlist" ? localNote : nil) ?? web?.head?.m ?? "", h)
+    }
+
+    private func released(_ meta: String, _ h: LaptopMusic.Head) -> String {
+        guard h.k == "album", let w = web?.head, w.k == "album", Self.sameAlbum(w.t, w.s ?? "", h),
+              let day = (w.f ?? "").components(separatedBy: "\n").first?.trimmingCharacters(in: .whitespaces),
+              day.range(of: "^(19|20)[0-9]{2}년", options: .regularExpression) != nil else { return meta }
+        return meta.replacingOccurrences(of: "(?:19|20)[0-9]{2}(?=년?\\s*(?:$|[·∙•]))", with: String(day.prefix(4)), options: .regularExpression)
     }
     private var smallCover: URL? {
         guard case .open(_, let x) = source, let a = x.a else { return nil }

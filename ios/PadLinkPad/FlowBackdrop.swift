@@ -81,8 +81,7 @@ struct ArtField: Identifiable {
     private static let n = 48
     private let px: [SIMD3<Float>]
 
-    init?(_ img: UIImage) {
-        let n = Self.n
+    fileprivate static func shrink(_ img: UIImage, _ n: Int) -> [SIMD3<Float>]? {
         guard let cg = img.cgImage else { return nil }
         var raw = [UInt8](repeating: 0, count: n * n * 4)
         let ok: Bool = raw.withUnsafeMutableBytes { buf in
@@ -98,10 +97,22 @@ struct ArtField: Identifiable {
         for i in 0..<(n * n) {
             p[i] = SIMD3<Float>(Float(raw[i * 4]), Float(raw[i * 4 + 1]), Float(raw[i * 4 + 2])) / 255
         }
-        for r in [5, 5, 4] {
-            p = Self.blur(p, r, step: 1, line: n)
-            p = Self.blur(p, r, step: n, line: 1)
+        return p
+    }
+
+    fileprivate static func soften(_ src: [SIMD3<Float>], _ n: Int, _ radii: [Int]) -> [SIMD3<Float>] {
+        var p = src
+        for r in radii {
+            p = blur(p, r, step: 1, line: n, n: n)
+            p = blur(p, r, step: n, line: 1, n: n)
         }
+        return p
+    }
+
+    init?(_ img: UIImage) {
+        let n = Self.n
+        guard let small = Self.shrink(img, n) else { return nil }
+        var p = Self.soften(small, n, [5, 5, 4])
         for i in 0..<(n * n) {
             let c = p[i]
             let light: Float = c.x * 0.2126 + c.y * 0.7152 + c.z * 0.0722
@@ -123,7 +134,7 @@ struct ArtField: Identifiable {
         return true
     }
 
-    private static func blur(_ src: [SIMD3<Float>], _ r: Int, step: Int, line: Int) -> [SIMD3<Float>] {
+    private static func blur(_ src: [SIMD3<Float>], _ r: Int, step: Int, line: Int, n: Int) -> [SIMD3<Float>] {
         var out = src
         let count = Float(2 * r + 1)
         for l in 0..<n {
@@ -153,6 +164,96 @@ struct ArtField: Identifiable {
         let bottom = mix(px[y1 * Self.n + x0], px[y1 * Self.n + x1], u)
         let c = mix(top, bottom, v)
         return Color(.sRGB, red: Double(c.x), green: Double(c.y), blue: Double(c.z), opacity: 1)
+    }
+}
+
+struct ArtistField: Identifiable {
+    let id = UUID()
+    let dark: UIImage
+    let light: UIImage
+    let base: UIColor
+
+    init?(_ img: UIImage) {
+        let n = 96, half = 48, edge = 24
+        guard let small = ArtField.shrink(img, n) else { return nil }
+        let p = ArtField.soften(small, n, [5, 5, 5])
+        var deep: [SIMD3<Float>] = [], pale: [SIMD3<Float>] = []
+        var sum = SIMD3<Float>.zero
+        for y in 0..<half {
+            for x in 0..<half {
+                let c = p[(edge + y) * n + edge + x]
+                let d = Self.readable(Self.tone(c, chroma: 1, lift: 0.2))
+                deep.append(d)
+                pale.append(Self.tone(c, chroma: 0.6, lift: 0.7))
+                sum += d
+            }
+        }
+        guard let a = Self.picture(deep, half), let b = Self.picture(pale, half) else { return nil }
+        dark = a
+        light = b
+        let mean: SIMD3<Float> = sum / Float(half * half)
+        base = UIColor(red: CGFloat(mean.x), green: CGFloat(mean.y), blue: CGFloat(mean.z), alpha: 1)
+    }
+
+    private static func tone(_ c: SIMD3<Float>, chroma: Float, lift: Float) -> SIMD3<Float> {
+        let light: Float = c.x * 0.2126 + c.y * 0.7152 + c.z * 0.0722
+        let hue: SIMD3<Float> = (c - SIMD3<Float>(repeating: light)) * chroma
+        let flat: Float = light * 0.29 + lift
+        let out: SIMD3<Float> = hue + SIMD3<Float>(repeating: flat)
+        return out.clamped(lowerBound: .zero, upperBound: SIMD3<Float>(repeating: 1))
+    }
+
+    private static func readable(_ c: SIMD3<Float>) -> SIMD3<Float> {
+        func linear(_ v: Float) -> Float { v <= 0.04045 ? v / 12.92 : powf((v + 0.055) / 1.055, 2.4) }
+        let r: Float = 0.2126 * linear(c.x)
+        let g: Float = 0.7152 * linear(c.y)
+        let b: Float = 0.0722 * linear(c.z)
+        let light: Float = r + g + b
+        let limit: Float = 0.183
+        return light <= limit ? c : c * powf(limit / light, 1 / 2.2)
+    }
+
+    private static func picture(_ p: [SIMD3<Float>], _ n: Int) -> UIImage? {
+        var raw = [UInt8](repeating: 255, count: n * n * 4)
+        for i in 0..<(n * n) {
+            raw[i * 4] = UInt8((p[i].x * 255).rounded())
+            raw[i * 4 + 1] = UInt8((p[i].y * 255).rounded())
+            raw[i * 4 + 2] = UInt8((p[i].z * 255).rounded())
+        }
+        let made: CGImage? = raw.withUnsafeMutableBytes { buf in
+            CGContext(data: buf.baseAddress, width: n, height: n, bitsPerComponent: 8, bytesPerRow: n * 4,
+                      space: CGColorSpaceCreateDeviceRGB(),
+                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)?.makeImage()
+        }
+        return made.map { UIImage(cgImage: $0) }
+    }
+}
+
+struct ArtistBackdrop: View {
+    let field: ArtistField
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        GeometryReader { g in
+            let win = window(g.size)
+            let long = max(win.width, win.height)
+            Image(uiImage: scheme == .dark ? field.dark : field.light)
+                .resizable()
+                .interpolation(.high)
+                .frame(width: long, height: long)
+                .position(x: g.size.width - win.width / 2, y: win.height / 2 - g.frame(in: .global).minY)
+        }
+        .clipped()
+        .modifier(FadeOver(soft: !reduceMotion))
+        .id(field.id)
+        .accessibilityHidden(true)
+    }
+
+    private func window(_ own: CGSize) -> CGSize {
+        let all = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap { $0.windows }
+        let size = (all.first { $0.isKeyWindow } ?? all.first)?.bounds.size ?? own
+        return CGSize(width: max(size.width, own.width), height: max(size.height, own.height))
     }
 }
 

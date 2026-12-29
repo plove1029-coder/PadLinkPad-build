@@ -208,6 +208,7 @@ final class MusicLocal: ObservableObject {
 final class MusicTint: ObservableObject {
     static let shared = MusicTint()
     @Published var sidebar: Color?
+    @Published var artist: ArtistField?
 }
 
 struct SidebarExtend: ViewModifier {
