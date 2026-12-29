@@ -40,6 +40,11 @@ enum MusicWeb {
         let u: String?
         let f: String?
         let b: String?
+        let l: [Who]?
+    }
+    struct Who: Decodable, Hashable {
+        let t: String
+        let u: String
     }
     struct Page: Decodable {
         let ok: Bool
@@ -1705,6 +1710,7 @@ struct MusicWebPage: View {
                                 ink: scheme == .dark && size != .regular ? MusicWeb.deep(h.c) : nil,
                                 add: (h.k == "album" || h.k == "playlist") && h.u != nil
                                     ? { () async -> Bool in await LaptopMusic.shared.addLink(h.u ?? "") } : nil,
+                                people: h.l ?? [],
                                 play: { if let u = h.u { LaptopMusic.shared.playLink(u) } },
                                 shuffle: { if let u = h.u { LaptopMusic.shared.playLink(u, how: "shuffle") } })
                 }
@@ -1807,12 +1813,39 @@ struct MusicHeader: View {
     var add: (() async -> Bool)? = nil
     var opening = false
     var waiting: Bool? = nil
+    var people: [MusicWeb.Who] = []
     let play: () -> Void
     let shuffle: () -> Void
     @Environment(\.horizontalSizeClass) private var size
     @Environment(\.musicAlbumBase) private var base
     @State private var adding = false
     @State private var added = false
+    @State private var person: MusicWeb.Who?
+    @State private var goPerson = false
+
+    @ViewBuilder private func byline<T: View>(_ text: T) -> some View {
+        if people.isEmpty {
+            text
+        } else {
+            Group {
+                if people.count == 1 {
+                    Button { person = people[0]; goPerson = true } label: { text.contentShape(Rectangle()) }
+                        .buttonStyle(.plain)
+                } else {
+                    Menu {
+                        ForEach(people, id: \.self) { w in Button(w.t) { person = w; goPerson = true } }
+                    } label: { text.contentShape(Rectangle()) }
+                        .buttonStyle(.plain)
+                }
+            }
+            .accessibilityHint("아티스트 열기")
+            .background(NavigationLink(destination: personPage, isActive: $goPerson) { EmptyView() }.hidden())
+        }
+    }
+
+    @ViewBuilder private var personPage: some View {
+        if let w = person { MusicWebPage(url: w.u, title: w.t) }
+    }
 
     private var art: some View {
         ZStack {
@@ -1850,7 +1883,7 @@ struct MusicHeader: View {
                 VStack(alignment: .leading, spacing: -2) {
                     Spacer(minLength: 0)
                     Text(title).font(.title2.weight(.bold)).lineLimit(2)
-                    if !sub.isEmpty { Text(sub).font(.title2).foregroundStyle(kind == "album" ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary)).lineLimit(1) }
+                    if !sub.isEmpty { byline(Text(sub).font(.title2).foregroundStyle(kind == "album" ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary)).lineLimit(1)) }
                     if !meta.isEmpty || badgeText != nil { metaLine.font(.subheadline).foregroundColor(.secondary).lineLimit(2).padding(.top, 6) }
                     Spacer(minLength: 0)
                     if playable {
@@ -1930,7 +1963,7 @@ struct MusicHeader: View {
             Text(title).font(.title2.weight(.bold)).multilineTextAlignment(.center)
                 .padding(.top, 22)
             if !sub.isEmpty {
-                Text(sub).font(.title3).foregroundColor(kind == "album" ? .primary : .secondary).multilineTextAlignment(.center)
+                byline(Text(sub).font(.title3).foregroundColor(kind == "album" ? .primary : .secondary).multilineTextAlignment(.center))
                     .padding(.top, 3)
             }
             if !meta.isEmpty || badgeText != nil {

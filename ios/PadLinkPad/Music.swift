@@ -3994,6 +3994,7 @@ struct MusicPageView: View {
                     badge: web?.head?.b, ink: deep,
                     add: { await music.addToLibrary(ctx: p.ctx ?? "") },
                     opening: p.ctx == nil, waiting: heldAll,
+                    people: h.k == "album" ? web?.head?.l ?? [] : [],
                     play: { startAll(shuffle: false) },
                     shuffle: { startAll(shuffle: true) })
             .listRowBackground(Color.clear)
