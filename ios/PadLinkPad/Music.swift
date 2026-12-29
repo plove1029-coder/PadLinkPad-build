@@ -2731,13 +2731,12 @@ struct MusicItems: View {
                     .modifier(MusicRowInsets())
             } else {
                 ZStack {
-                    NavigationLink(destination: MusicItemPage(ctx: ctx, item: item)) { EmptyView() }.opacity(0)
+                    NavigationLink(destination: MusicItemPage(ctx: ctx, item: item).onAppear { onPick?(item) }) { EmptyView() }.opacity(0)
                     HStack(spacing: 12) {
                         MusicRow(item: item)
                         MusicTrailing.chevron
                     }
                 }
-                .simultaneousGesture(TapGesture().onEnded { onPick?(item) })
                 .modifier(MusicRowInsets())
             }
         }
