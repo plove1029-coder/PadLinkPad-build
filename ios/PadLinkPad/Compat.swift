@@ -15,6 +15,10 @@ struct NavStack<Content: View>: View {
 }
 
 extension View {
+    @ViewBuilder func menuInOrder() -> some View {
+        if #available(iOS 16, *) { menuOrder(.fixed) } else { self }
+    }
+
     @ViewBuilder func pushes<Next: View>(_ on: Binding<Bool>, @ViewBuilder to next: @escaping () -> Next) -> some View {
         if #available(iOS 16, *) {
             navigationDestination(isPresented: on, destination: next)

@@ -2156,8 +2156,10 @@ struct MusicPlayer: View {
                     .id("\(song.title)|\(song.artist)")
             } over: {
                 if let who = music.now?.artistName, !who.isEmpty {
-                    Menu { goButtons } label: { Color.clear.contentShape(Rectangle()) }
+                    Menu { goButtons } label: { Text(who).font(artistFont).lineLimit(1).foregroundStyle(.clear).contentShape(Rectangle()) }
                         .buttonStyle(.plain)
+                        .menuInOrder()
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         .disabled(actBusy != nil)
                         .accessibilityLabel(who)
                         .accessibilityHint("앨범이나 아티스트로 이동")
@@ -2179,12 +2181,16 @@ struct MusicPlayer: View {
     @ViewBuilder private var goButtons: some View {
         if let album = music.now?.albumName, !album.isEmpty {
             Button { act("album") } label: {
-                Label { Text("앨범으로 이동"); Text(album) } icon: { Image(systemName: "square.stack") }
+                Text("앨범으로 이동")
+                Text(album)
+                Image(systemName: "square.stack")
             }
         }
         if let who = music.now?.artistName, !who.isEmpty {
             Button { act("artist") } label: {
-                Label { Text("아티스트로 이동"); Text(who) } icon: { Image(systemName: "music.mic") }
+                Text("아티스트로 이동")
+                Text(who)
+                Image(systemName: "music.mic")
             }
         }
     }
@@ -2226,6 +2232,7 @@ struct MusicPlayer: View {
                 .contentShape(Rectangle())
                 .playerHover()
             }
+            .menuInOrder()
             .disabled(actBusy != nil)
             .accessibilityLabel("더 보기")
         }
