@@ -140,6 +140,7 @@ final class LaptopMusic: ObservableObject {
     @Published var failure: String?
     var nav: [NavItem] { get { shell.nav } set { shell.nav = newValue } }
     @Published private(set) var art: UIImage?
+    private var artRaw: Data?
     private var artKey = ""
     private var artTryKey = ""
     private var artTries = 0
@@ -708,10 +709,14 @@ final class LaptopMusic: ObservableObject {
             }
             if need {
                 let a = try? await call("ART", Art.self)
-                let img = a?.key == key ? a?.img.flatMap { Data(base64Encoded: $0) }.flatMap { UIImage(data: $0) } : nil
+                let raw: Data? = a?.key == key ? a?.img.flatMap { Data(base64Encoded: $0) } : nil
+                let img: UIImage? = raw.flatMap { UIImage(data: $0) }.map { $0.preparingForDisplay() ?? $0 }
                 await MainActor.run {
                     guard self.artKey == key else { return }
-                    self.art = img
+                    if img == nil || self.art == nil || raw != self.artRaw {
+                        self.art = img
+                        self.artRaw = img == nil ? nil : raw
+                    }
                     if img == nil {
                         self.artKey = ""
                         if self.artTries <= 2 { DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.refresh() } }
@@ -1062,22 +1067,92 @@ private struct RaiseToListen: ViewModifier {
     }
 }
 
-private struct ArtBreath<C: View>: View, Animatable {
-    var p: CGFloat
-    let side: CGFloat
-    let paused: CGFloat
+private struct ArtPlate: UIViewRepresentable {
+    let image: UIImage?
+    let on: Bool
     let laid: CGFloat
-    @ViewBuilder let content: () -> C
+    let corner: CGFloat
 
-    var animatableData: CGFloat {
-        get { p }
-        set { p = newValue }
+    func makeUIView(context: Context) -> ArtPlateView { ArtPlateView() }
+    func updateUIView(_ v: ArtPlateView, context: Context) { v.show(image, on: on, laid: laid, corner: corner) }
+}
+
+private final class ArtPlateView: UIView {
+    private let plate = UIView()
+    private let clip = UIView()
+    private let picture = UIImageView()
+    private let note = UIImageView(image: UIImage(systemName: "music.note"))
+    private var on: Bool?
+    private var laid: CGFloat = 0
+    private var corner: CGFloat = 0
+
+    init() {
+        super.init(frame: .zero)
+        isUserInteractionEnabled = false
+        overrideUserInterfaceStyle = .dark
+        clip.clipsToBounds = true
+        clip.layer.cornerCurve = .continuous
+        clip.backgroundColor = UIColor.white.withAlphaComponent(0.08)
+        picture.contentMode = .scaleAspectFill
+        note.contentMode = .center
+        note.tintColor = .secondaryLabel
+        plate.layer.shadowColor = UIColor.black.cgColor
+        addSubview(plate)
+        plate.addSubview(clip)
+        clip.addSubview(note)
+        clip.addSubview(picture)
     }
 
-    var body: some View {
-        content()
-            .scaleEffect(side * (paused + (1 - paused) * p) / max(laid, 1))
-            .shadow(color: .black.opacity(Double(0.22 + 0.18 * p)), radius: max(0, 14 + 14 * p), y: 6 + 8 * p)
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError("스토리보드로 만들지 않는다") }
+
+    func show(_ image: UIImage?, on: Bool, laid: CGFloat, corner: CGFloat) {
+        if picture.image !== image { picture.image = image }
+        note.isHidden = image != nil
+        if self.laid != laid || self.corner != corner {
+            note.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: laid / 4)
+            setNeedsLayout()
+        }
+        let was = self.on, old = self.laid
+        self.on = on
+        self.laid = laid
+        self.corner = corner
+        guard was != on else { return }
+        let l = plate.layer
+        let seen = l.presentation() ?? l
+        let size = (seen.value(forKeyPath: "transform.scale.x") as? NSNumber)?.doubleValue ?? 1
+        let dark = seen.shadowOpacity, wide = seen.shadowRadius, drop = seen.shadowOffset
+        l.shadowOpacity = on ? 0.4 : 0.22
+        l.shadowRadius = on ? 28 : 14
+        l.shadowOffset = CGSize(width: 0, height: on ? 14 : 6)
+        guard was != nil, old > 0, laid > 0, window != nil else { return }
+        spring("transform.scale", from: size * Double(old / laid), to: 1.0, on)
+        spring("shadowOpacity", from: dark, to: l.shadowOpacity, on)
+        spring("shadowRadius", from: wide, to: l.shadowRadius, on)
+        spring("shadowOffset", from: NSValue(cgSize: drop), to: NSValue(cgSize: l.shadowOffset), on)
+    }
+
+    private func spring(_ key: String, from: Any, to: Any, _ on: Bool) {
+        let response = on ? 0.5 : 0.42, damping = on ? 0.6 : 1.0
+        let a = CASpringAnimation(keyPath: key)
+        a.fromValue = from
+        a.toValue = to
+        a.mass = 1
+        a.stiffness = CGFloat(pow(2 * Double.pi / response, 2))
+        a.damping = CGFloat(4 * Double.pi * damping / response)
+        a.duration = a.settlingDuration
+        plate.layer.add(a, forKey: key)
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let box = CGRect(origin: .zero, size: bounds.size)
+        plate.bounds = box
+        plate.center = CGPoint(x: bounds.midX, y: bounds.midY)
+        clip.frame = box
+        clip.layer.cornerRadius = corner
+        picture.frame = box
+        note.frame = box
+        plate.layer.shadowPath = UIBezierPath(roundedRect: box, cornerRadius: corner).cgPath
     }
 }
 
@@ -1093,7 +1168,6 @@ struct MusicPlayer: View {
     let close: (Bool) -> Void
     @State private var tapPlaying: Bool?
     @State private var tapSeq = 0
-    @State private var breath: CGFloat = 1
     @State private var controlsHidden = false
     @State private var hideToken = 0
     @State private var touchStart: CGPoint = .zero
@@ -1193,7 +1267,6 @@ struct MusicPlayer: View {
         .environment(\.colorScheme, .dark)
         .autoHideHomeIndicator()
         .onAppear {
-            breath = shownPlaying ? 1 : 0
             music.watch(true)
             music.loadModes()
             switch Self.startPane {
@@ -1204,7 +1277,6 @@ struct MusicPlayer: View {
             Self.startPane = nil
         }
         .onDisappear { music.watch(false) }
-        .onChange(of: shownPlaying) { breathe($0) }
         .modifier(RaiseToListen(wake: wakeSpeaker))
         .onChange(of: playing) { p in
             if tapPlaying == p { tapPlaying = nil }
@@ -1657,14 +1729,11 @@ struct MusicPlayer: View {
 
     private func liveArtwork(_ side: CGFloat, pausedScale: CGFloat, matched: Bool = false) -> some View {
         let laid = shownPlaying ? side : side * pausedScale
-        return ArtBreath(p: breath, side: side, paused: pausedScale, laid: laid) {
-            artwork(laid, corner: 14 * laid / side, matched: matched)
-        }
-        .frame(width: side, height: side)
-    }
-
-    private func breathe(_ on: Bool) {
-        withAnimation(on ? .spring(response: 0.5, dampingFraction: 0.6) : .spring(response: 0.42, dampingFraction: 1)) { breath = on ? 1 : 0 }
+        return ArtPlate(image: music.art, on: shownPlaying, laid: laid, corner: 14 * laid / side)
+            .matchedArt(matched, artNS)
+            .frame(width: laid, height: laid)
+            .accessibilityHidden(true)
+            .frame(width: side, height: side)
     }
 
 
@@ -1971,22 +2040,6 @@ struct MusicPlayer: View {
         .accessibilityLabel(label)
     }
 
-    private func artwork(_ side: CGFloat, corner: CGFloat, matched: Bool = false) -> some View {
-        ZStack {
-            Color.white.opacity(0.08)
-            if let art = music.art {
-                Image(uiImage: art).resizable().scaledToFill()
-            } else {
-                Image(systemName: "music.note").font(.system(size: side / 4)).foregroundStyle(.secondary)
-            }
-        }
-        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
-        .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
-        .matchedArt(matched, artNS)
-        .frame(width: side, height: side)
-        .accessibilityHidden(true)
-    }
-
     private var backdrop: some View {
         FlowBackdrop(art: music.art, playing: playing)
     }
@@ -2138,41 +2191,15 @@ struct MusicPlayer: View {
             let pos = scrub ?? music.position(at: ctx.date)
             VStack(spacing: classicLook ? 1.5 : 3) {
                 GeometryReader { g in
-                    let w = max(g.size.width, 1)
-                    Group {
-                        if classicLook {
-                            ThinSlider(fraction: dur > 0 ? pos / dur : 0, knob: scrub == nil ? 6 : 14)
-                        } else {
-                            ZStack(alignment: .leading) {
-                                Color.white.opacity(0.2)
-                                Rectangle().fill(Color.white.opacity(scrub == nil ? 0.6 : 1))
-                                    .frame(width: dur > 0 ? w * CGFloat(pos / dur) : 0)
-                            }
-                            .clipShape(Capsule())
-                            .frame(height: scrub == nil ? 7 : 10)
-                        }
-                    }
-                    .frame(maxHeight: .infinity)
-                    .contentShape(Rectangle())
-                    .gesture(DragGesture(minimumDistance: 0)
-                        .onChanged { v in
-                            PullToClose.onBar = true
-                            drag(to: Double(min(max(v.location.x / w, 0), 1)) * dur, from: v.startLocation)
-                        }
-                        .onEnded { _ in letGo() })
+                    progressBar(dur > 0 ? pos / dur : 0, width: max(g.size.width, 1))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .contentShape(Rectangle())
+                        .gesture(progressDrag(max(g.size.width, 1), dur))
                 }
                 .frame(height: 24)
-                HStack {
-                    Text(Self.time(pos))
-                    Spacer()
-                    Text("−" + Self.time(max(dur - pos, 0)))
-                }
-                .font(.system(size: UIFont.player(UIDevice.current.userInterfaceIdiom == .phone ? 10.5 : 12, .semibold, .caption1).pointSize,
-                              weight: .semibold, design: .rounded).monospacedDigit())
-                .foregroundStyle(Color.white.opacity(classicLook ? 0.35 : 0.25))
-                .blendMode(classicLook ? .normal : .plusLighter)
+                progressTimes(pos, dur)
             }
-            .animation(.easeOut(duration: 0.15), value: scrub == nil)
+            .animation(classicLook ? .easeOut(duration: 0.15) : .spring(response: 0.35, dampingFraction: 0.7), value: scrub == nil)
             .accessibilityElement()
             .accessibilityLabel("재생 위치")
             .accessibilityValue("\(Self.time(pos)), 전체 \(Self.time(dur))")
@@ -2185,15 +2212,71 @@ struct MusicPlayer: View {
 
     @State private var scrubFrom: CGPoint?
     @State private var scrubSong: String?
+    @State private var scrubBase: Double = 0
+    @State private var scrubMoved = false
 
-    private func drag(to sec: Double, from start: CGPoint) {
-        if scrubFrom != start { scrubFrom = start; scrubSong = music.now?.title }
-        guard (music.now?.dur ?? 0) > 0, scrubSong == music.now?.title else { return }
-        scrub = sec
+    private static let grabbedHeight: CGFloat = 17
+    private static let grabbedOut: CGFloat = 14
+    private static let grabbedDown: CGFloat = 4
+
+    @ViewBuilder private func progressBar(_ part: Double, width: CGFloat) -> some View {
+        let held = scrub != nil
+        if classicLook {
+            ThinSlider(fraction: part, knob: held ? 14 : 6)
+        } else {
+            let w: CGFloat = held ? width + Self.grabbedOut * 2 : width
+            ZStack(alignment: .leading) {
+                Color.white.opacity(0.2)
+                Rectangle().fill(Color.white.opacity(held ? 1 : 0.6))
+                    .frame(width: w * CGFloat(min(max(part, 0), 1)))
+            }
+            .clipShape(Capsule())
+            .frame(width: w, height: held ? Self.grabbedHeight : 7)
+        }
+    }
+
+    private func progressTimes(_ pos: Double, _ dur: Double) -> some View {
+        let held = scrub != nil && !classicLook
+        let size: CGFloat = UIFont.player(UIDevice.current.userInterfaceIdiom == .phone ? 10.5 : 12, .semibold, .caption1).pointSize
+        let white: Double = classicLook ? 0.35 : held ? 0.85 : 0.25
+        return HStack {
+            Text(Self.time(pos))
+            Spacer()
+            Text("−" + Self.time(max(dur - pos, 0)))
+        }
+        .font(.system(size: size, weight: .semibold, design: .rounded).monospacedDigit())
+        .foregroundStyle(Color.white.opacity(white))
+        .blendMode(classicLook ? .normal : .plusLighter)
+        .padding(.horizontal, held ? -Self.grabbedOut : 0)
+        .offset(y: held ? Self.grabbedDown : 0)
+    }
+
+    private func progressDrag(_ width: CGFloat, _ dur: Double) -> some Gesture {
+        DragGesture(minimumDistance: 0, coordinateSpace: classicLook ? .local : .global)
+            .onChanged { v in
+                PullToClose.onBar = true
+                if scrubFrom != v.startLocation {
+                    scrubFrom = v.startLocation
+                    scrubSong = music.now?.title
+                    scrubBase = music.position(at: Date())
+                    scrubMoved = false
+                }
+                guard dur > 0, scrubSong == music.now?.title else { return }
+                if classicLook {
+                    scrubMoved = true
+                    scrub = Double(min(max(v.location.x / width, 0), 1)) * dur
+                    return
+                }
+                let dx = v.translation.width
+                if abs(dx) >= 2 { scrubMoved = true }
+                let to = scrubBase + (scrubMoved ? Double(dx / (width + Self.grabbedOut * 2)) * dur : 0)
+                scrub = min(max(to, 0), dur)
+            }
+            .onEnded { _ in letGo() }
     }
 
     private func letGo() {
-        if let s = scrub, scrubSong == music.now?.title { music.seek(s) }
+        if let s = scrub, scrubMoved, scrubSong == music.now?.title { music.seek(s) }
         scrub = nil
         scrubFrom = nil
     }

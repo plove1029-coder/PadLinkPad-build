@@ -7,7 +7,8 @@ struct FlowBackdrop: View {
     let playing: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
-    @State private var field: ArtField?
+    @State private var layers: [ArtField] = []
+    @State private var emptied: UUID?
 
     var body: some View {
         ZStack {
@@ -20,29 +21,63 @@ struct FlowBackdrop: View {
     }
 
     @ViewBuilder private var meshOrArt: some View {
-        if #available(iOS 18, *), let field {
-            MeshFlow(field: field, moving: playing && !reduceMotion && scenePhase == .active)
-                .id(field.id)
-                .transition(.opacity)
+        if #available(iOS 18, *), !layers.isEmpty {
+            ForEach(layers) { f in
+                MeshFlow(field: f, moving: playing && !reduceMotion && scenePhase == .active)
+                    .modifier(FadeOver(soft: f.soft))
+            }
         } else if let art {
             Image(uiImage: art).resizable().scaledToFill().blur(radius: 60).opacity(0.45)
         }
     }
 
     private var shade: some View {
-        let mesh = field != nil
+        let mesh = !layers.isEmpty
         return LinearGradient(colors: [.black.opacity(mesh ? 0 : 0.1), .black.opacity(mesh ? 0.32 : 0.5)], startPoint: .top, endPoint: .bottom)
     }
 
     private func refresh(_ art: UIImage?, soft: Bool = true) {
-        guard #available(iOS 18, *), let art else { field = nil; return }
-        let next = ArtField(art)
-        if reduceMotion || !soft { field = next } else { withAnimation(.easeInOut(duration: 1.2)) { field = next } }
+        guard #available(iOS 18, *) else { return }
+        guard let art else { return clearSoon(soft) }
+        emptied = nil
+        guard var next = ArtField(art) else { layers = []; return }
+        if let last = layers.last, last.looksLike(next) { return }
+        next.soft = soft && !reduceMotion && !layers.isEmpty
+        guard next.soft else { layers = [next]; return }
+        layers.append(next)
+        let id = next.id
+        DispatchQueue.main.asyncAfter(deadline: .now() + FadeOver.time + 0.1) {
+            if let i = layers.firstIndex(where: { $0.id == id }), i > 0 { layers.removeFirst(i) }
+        }
+    }
+
+    private func clearSoon(_ soft: Bool) {
+        guard soft, !layers.isEmpty else { layers = []; return }
+        let mark = UUID()
+        emptied = mark
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+            guard emptied == mark else { return }
+            emptied = nil
+            layers = []
+        }
     }
 }
 
-struct ArtField {
+private struct FadeOver: ViewModifier {
+    static let time: Double = 1.2
+    let soft: Bool
+    @State private var on = false
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(on || !soft ? 1 : 0)
+            .onAppear { withAnimation(.easeInOut(duration: Self.time)) { on = true } }
+    }
+}
+
+struct ArtField: Identifiable {
     let id = UUID()
+    var soft = false
     private static let n = 48
     private let px: [SIMD3<Float>]
 
@@ -77,6 +112,15 @@ struct ArtField {
             p[i] = toned.clamped(lowerBound: .zero, upperBound: SIMD3<Float>(repeating: 1))
         }
         px = p
+    }
+
+    func looksLike(_ other: ArtField) -> Bool {
+        let limit: Float = 6.0 / 255
+        for i in px.indices {
+            let d: SIMD3<Float> = px[i] - other.px[i]
+            if abs(d.x) > limit || abs(d.y) > limit || abs(d.z) > limit { return false }
+        }
+        return true
     }
 
     private static func blur(_ src: [SIMD3<Float>], _ r: Int, step: Int, line: Int) -> [SIMD3<Float>] {
