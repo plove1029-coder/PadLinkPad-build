@@ -328,17 +328,21 @@ struct ArtistWideBackdrop: View {
             let w = scroll.width > 0 ? min(scroll.width, g.size.width) : g.size.width
             let h = w * wide.plate.size.height / max(wide.plate.size.width, 1)
             let side = g.size.width > w + 1
-            let pull = max(0, -scroll.y) / max(w / 2, 1)
-            let gone = scroll.y / max(w / 2, 1) - 0.3
+            let photo: CGFloat = max(w / 2, 1)
+            let pull: CGFloat = max(0, -scroll.y) / photo
+            let gone: CGFloat = scroll.y / photo - 0.3
+            let left: CGFloat = min(1, max(0, 1 - gone / 0.6))
+            let hazy: CGFloat = min(1, max(0, gone / 0.3))
+            let lift: CGFloat = max(0, scroll.y) * -0.4
             ZStack(alignment: .topTrailing) {
                 Color(wide.fill)
                 ZStack {
                     sheet(wide.plate, w, h, side)
-                    if let haze = wide.haze, gone > 0 { sheet(haze, w, h, side).opacity(min(1, gone / 0.3)) }
+                    if let haze = wide.haze, hazy > 0 { sheet(haze, w, h, side).opacity(Double(hazy)) }
                 }
-                .opacity(min(1, max(0, 1 - gone / 0.6)))
+                .opacity(Double(left))
                 .scaleEffect(1 + pull, anchor: UnitPoint(x: side ? 0.75 : 0.5, y: 0))
-                .offset(y: -max(0, scroll.y) * 0.4)
+                .offset(y: lift)
             }
             .frame(width: g.size.width, height: g.size.height, alignment: .topTrailing)
         }
