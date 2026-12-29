@@ -278,8 +278,9 @@ struct ArtistWide: Identifiable {
         guard w > 1, h > 1 else { return nil }
         let mirror = photo.transformed(by: CGAffineTransform(scaleX: 1, y: -1))
         let whole = CGRect(x: 0, y: -h * 0.3, width: w, height: h * 1.3)
-        let long = photo.composited(over: mirror)
-        let pt: Double = Double(w) / (h > w * 0.75 ? 390 : 1086)
+        let square = h > w * 0.75
+        let long = square ? photo.clampedToExtent().cropped(to: CGRect(x: 0, y: -h, width: w, height: h * 2)) : photo.composited(over: mirror)
+        let pt: Double = Double(w) / (square ? 390 : 1086)
         let soft = long.clampedToExtent().applyingGaussianBlur(sigma: pt * 10)
         func ramp(_ a: CGFloat, _ b: CGFloat) -> CIImage? {
             CIFilter(name: "CILinearGradient", parameters: [
