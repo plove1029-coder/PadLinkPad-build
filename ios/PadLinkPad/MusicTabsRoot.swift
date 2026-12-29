@@ -1110,7 +1110,7 @@ struct MusicShelfTitle: View {
             }
         }
         .padding(.horizontal, MusicMetrics.lead(size == .regular))
-        .padding(.top, artist ? 32 : 24)
+        .padding(.top, artist ? (PadLinkPadApp.isPhone ? 29 : 32) : 24)
         .padding(.bottom, artist ? (rows ? 8.5 : 12.5) : 10)
     }
 }
@@ -1417,6 +1417,7 @@ struct MusicShelf: View {
         case "hero": MusicHScroll { ForEach(Array(items.enumerated()), id: \.offset) { _, it in hero(it) } }
         case "poster": MusicHScroll { ForEach(Array(items.enumerated()), id: \.offset) { i, it in poster(it, i) } }
         case "wide": MusicHScroll { ForEach(Array(items.enumerated()), id: \.offset) { _, it in card(it, ratio: 16 / 9) } }
+        case "track" where artist && PadLinkPadApp.isPhone && section.more != nil: top
         case "track": columns(rows: max(section.r ?? 4, artist ? 3 : 1)) { trackRow($0, last: $1) }
         case "episode": columns(rows: max(section.r ?? 2, 1)) { episodeRow($0, last: $1) }
         case "live": live
@@ -1514,6 +1515,14 @@ struct MusicShelf: View {
                 .frame(width: w)
             }
         }
+    }
+
+    private var top: some View {
+        let five = Array(items.prefix(5))
+        return VStack(spacing: 0) {
+            ForEach(Array(five.enumerated()), id: \.offset) { i, it in trackRow(it, last: i == five.count - 1) }
+        }
+        .padding(.horizontal, lead)
     }
 
     private func trackRow(_ it: MusicWeb.Item, last: Bool) -> some View {
@@ -1782,9 +1791,15 @@ struct MusicWebPage: View {
     @Environment(\.colorScheme) private var scheme
 
     private var isArtist: Bool { page?.head?.k == "artist" }
-    private var isWide: Bool { isArtist && page?.head?.p != nil && size == .regular && width >= 600 }
+    private var isWide: Bool {
+        guard isArtist, let h = page?.head else { return false }
+        if PadLinkPadApp.isPhone { return h.np != true && h.a != nil }
+        return h.p != nil && size == .regular && width >= 600
+    }
+    private var wideFill: UIColor { ArtistWide.fill(PadLinkPadApp.isPhone ? page?.head?.c : page?.head?.pc) }
+    private var wideHead: CGFloat { (PadLinkPadApp.isPhone ? width * 1.12 + 42 : width / 2 + 39) - inset }
     private var artistBase: UIColor? {
-        if isWide { return ArtistWide.fill(page?.head?.pc) }
+        if isWide { return wideFill }
         return isArtist && scheme == .dark ? field?.base : nil
     }
     private func ink(_ h: MusicWeb.Head) -> Color? {
@@ -1797,10 +1812,12 @@ struct MusicWebPage: View {
         return MusicWeb.padDeep(page?.head?.c)
     }
     private var newest: MusicWeb.Item? {
-        guard isArtist, size == .regular, width >= 600, let s = page?.sections, s.count > 1,
-              s[0].k == "square", s[0].items.count == 1, s[0].items[0].h != nil, s[1].k == "track" else { return nil }
-        return s[0].items[0]
+        guard isArtist, let s = page?.sections, let first = s.first,
+              first.k == "square", first.items.count == 1, first.items[0].h != nil else { return nil }
+        if PadLinkPadApp.isPhone { return first.items[0] }
+        return size == .regular && width >= 600 && s.count > 1 && s[1].k == "track" ? first.items[0] : nil
     }
+    private var pulled: Int { newest == nil ? 0 : PadLinkPadApp.isPhone ? 1 : 2 }
 
     private var shades: (top: Color, list: UIColor, low: Color)? {
         guard scheme == .dark, size != .regular, ["album", "playlist"].contains(page?.head?.k ?? ""),
@@ -1827,7 +1844,7 @@ struct MusicWebPage: View {
                                 people: h.l ?? [],
                                 about: h.k == "artist" ? h.d ?? h.m : nil,
                                 photo: h.np != true && !isWide,
-                                tall: isWide ? width / 2 + 39 - inset : nil,
+                                tall: isWide ? wideHead : nil,
                                 play: {
                                     if let top, let u = top.u {
                                         LaptopMusic.shared.playLink(u, title: top.t, artist: top.sub.isEmpty ? h.t : top.sub,
@@ -1845,12 +1862,18 @@ struct MusicWebPage: View {
                         .padding(.top, 20)
                 }
                 if let newest {
-                    HStack(alignment: .top, spacing: 0) {
-                        ArtistNewest(title: sections[0].t ?? "", item: newest, width: MusicMetrics.column(true, width))
-                        MusicShelf(section: sections[1], width: width, artist: true, years: true)
+                    if PadLinkPadApp.isPhone {
+                        ArtistNewest(title: sections[0].t ?? "", item: newest, width: width, card: true)
+                            .padding(.top, 18)
+                            .padding(.bottom, -9.5)
+                    } else {
+                        HStack(alignment: .top, spacing: 0) {
+                            ArtistNewest(title: sections[0].t ?? "", item: newest, width: MusicMetrics.column(true, width))
+                            MusicShelf(section: sections[1], width: width, artist: true, years: true)
+                        }
                     }
                 }
-                ForEach(Array(sections.enumerated()).dropFirst(newest == nil ? 0 : 2), id: \.offset) { i, s in
+                ForEach(Array(sections.enumerated()).dropFirst(pulled), id: \.offset) { i, s in
                     MusicShelf(section: s, width: width, numbered: page?.head?.k == "album", albumArtist: page?.head?.s, album: page?.head?.t, focus: focus,
                                cover: page?.head?.a, artist: isArtist, years: url.contains("/artist/"), titled: !(seeAll && i == 0))
                         .background(sh != nil && listAt.map { i > $0 } == true ? sh?.low : nil)
@@ -1924,8 +1947,10 @@ struct MusicWebPage: View {
     }
 
     @MainActor private func paintWide() async {
-        guard isWide, hero == nil, let u = MusicWeb.art(page?.head?.p, width, width / 2) else { return }
-        let fill = ArtistWide.fill(page?.head?.pc), at = scrolled
+        let phone = PadLinkPadApp.isPhone
+        guard isWide, hero == nil,
+              let u = MusicWeb.art(phone ? page?.head?.a : page?.head?.p, width, phone ? width : width / 2) else { return }
+        let fill = wideFill, at = scrolled
         for attempt in 1...3 {
             if let res = try? await URLSession.shared.data(from: u), (res.1 as? HTTPURLResponse)?.statusCode == 200 {
                 let bytes = res.0
@@ -1977,7 +2002,7 @@ struct MusicWebPage: View {
                            startPoint: .top, endPoint: .bottom)
         } else if isWide {
             ZStack {
-                Color(ArtistWide.fill(page?.head?.pc))
+                Color(wideFill)
                 if let hero { ArtistWideBackdrop(wide: hero) }
             }
         } else if let c = padAlbum {
@@ -2044,6 +2069,7 @@ private struct ArtistNewest: View {
     let title: String
     let item: MusicWeb.Item
     let width: CGFloat
+    var card = false
     @Environment(\.musicArtistBase) private var paint
     @State private var adding = false
     @State private var added = false
@@ -2052,6 +2078,45 @@ private struct ArtistNewest: View {
     private var faint: Color { paint.map { MusicWeb.lift($0, 134) } ?? .secondary }
 
     var body: some View {
+        if card { slab } else { column }
+    }
+
+    private var slab: some View {
+        let shape = RoundedRectangle(cornerRadius: 24, style: .continuous)
+        return HStack(spacing: 12) {
+            MusicWebTap(item: item) {
+                HStack(spacing: 12) {
+                    MusicWebArt(item: item, w: 96, h: 96)
+                        .frame(width: 96, height: 96)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(item.h ?? "").font(.footnote).lineLimit(1)
+                        HStack(spacing: 4) {
+                            Text(item.title).font(.footnote.weight(.semibold)).lineLimit(2).multilineTextAlignment(.leading)
+                            if item.e == true { MusicRow.badge(10.3) }
+                        }
+                        if !item.sub.isEmpty { Text(item.sub).font(.footnote).lineLimit(1) }
+                    }
+                    .foregroundColor(.primary)
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
+                .accessibilityElement(children: .combine)
+            }
+            if let u = item.u { plus(u) }
+        }
+        .padding(.vertical, 12)
+        .padding(.leading, 12)
+        .padding(.trailing, 20)
+        .background(shape.fill(Color.primary.opacity(0.12)))
+        .overlay(shape.strokeBorder(Color.primary.opacity(0.15), lineWidth: 0.67).allowsHitTesting(false))
+        .padding(.horizontal, MusicMetrics.lead(false))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(title)
+    }
+
+    private var column: some View {
         VStack(alignment: .leading, spacing: 0) {
             MusicShelfTitle(title: title, artist: true)
             HStack(spacing: 16) {
@@ -2099,9 +2164,17 @@ private struct ArtistNewest: View {
             .frame(width: 32, height: 32).contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .modifier(RoundBack(on: paint != nil))
+        .modifier(PlusBack(card: card, on: paint != nil))
         .disabled(adding || added)
         .accessibilityLabel(added ? "보관함에 추가됨" : "보관함에 추가")
+    }
+
+    private struct PlusBack: ViewModifier {
+        let card: Bool
+        let on: Bool
+        @ViewBuilder func body(content: Content) -> some View {
+            if card { content.background(Circle().fill(Color.primary.opacity(0.21))) } else { content.modifier(RoundBack(on: on)) }
+        }
     }
 }
 
@@ -2227,7 +2300,8 @@ struct MusicHeader: View {
     }
 
     private var artist: some View {
-        let wide = size == .regular
+        let phone = PadLinkPadApp.isPhone
+        let wide = size == .regular || phone
         let round: CGFloat = wide ? 192 : min(192, UIScreen.main.bounds.width * 0.45)
         let side: CGFloat = wide ? 48 : 44
         let above: CGFloat = photo ? (wide ? 32 : 24) : 0
@@ -2237,7 +2311,14 @@ struct MusicHeader: View {
                 .padding(.top, above)
             if playable || about != nil {
                 HStack(spacing: 24) {
-                    if about != nil { tell(side) } else { Color.clear.frame(width: side, height: side).accessibilityHidden(true) }
+                    if about != nil {
+                        tell(side)
+                    } else if phone {
+                        Image(systemName: "info").font(.system(size: 18, weight: .semibold)).foregroundColor(.primary.opacity(0.3))
+                            .frame(width: side, height: side)
+                            .modifier(RoundBack(on: ink != nil))
+                            .accessibilityHidden(true)
+                    } else { Color.clear.frame(width: side, height: side).accessibilityHidden(true) }
                     if playable {
                         ArtistPlay(size: wide ? 72 : 64, fill: playFill, ink: playInk, play: play)
                         Color.clear.frame(width: side, height: side).accessibilityHidden(true)
@@ -2247,9 +2328,9 @@ struct MusicHeader: View {
             }
         }
         .frame(maxWidth: .infinity)
-        .padding(.horizontal, MusicMetrics.lead(wide))
-        .padding(.top, wide ? (photo ? 32 : 21) : 14)
-        .padding(.bottom, wide ? 3 : 0)
+        .padding(.horizontal, MusicMetrics.lead(size == .regular))
+        .padding(.top, wide ? (photo ? 32 : phone ? 23 : 21) : 14)
+        .padding(.bottom, phone ? 6 : wide ? 3 : 0)
         .frame(minHeight: tall.map { max($0, 0) }, alignment: .bottom)
     }
 

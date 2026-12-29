@@ -279,7 +279,8 @@ struct ArtistWide: Identifiable {
         let mirror = photo.transformed(by: CGAffineTransform(scaleX: 1, y: -1))
         let whole = CGRect(x: 0, y: -h * 0.3, width: w, height: h * 1.3)
         let long = photo.composited(over: mirror)
-        let soft = long.clampedToExtent().applyingGaussianBlur(sigma: Double(w) * 20 / 2172)
+        let pt: Double = Double(w) / (h > w * 0.75 ? 390 : 1086)
+        let soft = long.clampedToExtent().applyingGaussianBlur(sigma: pt * 10)
         func ramp(_ a: CGFloat, _ b: CGFloat) -> CIImage? {
             CIFilter(name: "CILinearGradient", parameters: [
                 "inputPoint0": CIVector(x: 0, y: h * (1 - a)), "inputPoint1": CIVector(x: 0, y: h * (1 - b)),
@@ -296,7 +297,7 @@ struct ArtistWide: Identifiable {
         guard let made = ctx.createCGImage(out, from: whole, format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)) else { return nil }
         plate = UIImage(cgImage: made)
         let small = CGAffineTransform(scaleX: 0.125, y: 0.125)
-        let hazy = CIImage(cgImage: made).clampedToExtent().applyingGaussianBlur(sigma: Double(w) * 60 / 2172).transformed(by: small)
+        let hazy = CIImage(cgImage: made).clampedToExtent().applyingGaussianBlur(sigma: pt * 30).transformed(by: small)
         let box = CGRect(x: 0, y: 0, width: CGFloat(made.width) / 8, height: CGFloat(made.height) / 8).integral
         haze = ctx.createCGImage(hazy, from: box, format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)).map { UIImage(cgImage: $0) }
         self.fill = fill
@@ -328,7 +329,7 @@ struct ArtistWideBackdrop: View {
             let w = scroll.width > 0 ? min(scroll.width, g.size.width) : g.size.width
             let h = w * wide.plate.size.height / max(wide.plate.size.width, 1)
             let side = g.size.width > w + 1
-            let photo: CGFloat = max(w / 2, 1)
+            let photo: CGFloat = max(h / 1.3, 1)
             let pull: CGFloat = max(0, -scroll.y) / photo
             let gone: CGFloat = scroll.y / photo - 0.3
             let left: CGFloat = min(1, max(0, 1 - gone / 0.6))
