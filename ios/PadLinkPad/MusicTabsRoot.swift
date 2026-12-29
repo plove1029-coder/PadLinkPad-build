@@ -418,18 +418,65 @@ struct MusicRoot: View {
 }
 
 @available(iOS 18.0, *)
-private struct BarPlaceReader: ViewModifier {
-    let name: String
+private struct BarPlaceReader: View {
+    let live: Bool
+    @Binding var folded: Bool
     @Environment(\.tabBarPlacement) private var now
+    private static var since = Date()
+    private static var flips = 0
+    private static var told = false
 
     private func note(_ p: TabBarPlacement?) {
-        event("음악 칸 「\(name)」 자리: \(p == .topBar ? "위 막대" : p == .sidebar ? "사이드바" : "모름")")
+        guard live, let p, p == .topBar || p == .sidebar, folded != (p == .topBar) else { return }
+        folded = p == .topBar
     }
 
-    func body(content: Content) -> some View {
-        content
+    private static func count() {
+        guard !told else { return }
+        if Date().timeIntervalSince(since) > 10 { since = Date(); flips = 0 }
+        flips += 1
+        if flips == 40 { told = true; event("음악 막대: 자리 값이 10초 안에 40번 바뀜") }
+    }
+
+    var body: some View {
+        Color.clear.accessibilityHidden(true)
             .onAppear { note(now) }
-            .onChange(of: now) { _, new in note(new) }
+            .onChange(of: now) { _, new in
+                Self.count()
+                note(new)
+            }
+    }
+}
+
+@available(iOS 18.0, *)
+@MainActor private enum BarTitle {
+    private static var names: [ObjectIdentifier: String] = [:]
+
+    private static func find(_ c: UIViewController?) -> UITabBarController? {
+        guard let c else { return nil }
+        if let t = c as? UITabBarController { return t }
+        for k in c.children { if let t = find(k) { return t } }
+        return find(c.presentedViewController)
+    }
+
+    static func settle(folded: Bool, want: [String: String]) {
+        let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap { $0.windows }
+        guard let bar = windows.compactMap({ find($0.rootViewController) }).first else {
+            event("음악 막대: 탭 막대를 못 찾음")
+            return
+        }
+        var seen: [String] = []
+        for g in bar.tabs.compactMap({ $0 as? UITabGroup }) {
+            let id = ObjectIdentifier(g), was = g.title
+            if want[was] != nil { names[id] = was }
+            if let name = names[id], let to = want[name], to != was {
+                g.title = to
+                seen.append("「\(was)」→「\(to)」 직접 바꿈")
+            } else {
+                seen.append("「\(was)」")
+            }
+        }
+        event("음악 막대: \(folded ? "접음" : "폄"), 묶음 글 \(seen.joined(separator: "·"))")
     }
 }
 
@@ -444,9 +491,13 @@ private struct MusicTabsModern: View {
     @Environment(\.horizontalSizeClass) private var size
     @AppStorage("musicTabCustomization") private var custom: TabViewCustomization
     private var wide: Bool { size == .regular }
-    @AppStorage("musicBarTab") private var barTab = ""
-    private static func barKey(_ g: String, _ t: String) -> String { "\(g)\u{1f}\(t)" }
-    private func inBar(_ n: LaptopMusic.NavItem) -> Visibility { Self.barKey(n.g, n.t) == barTab ? .visible : .hidden }
+    @State private var folded = false
+    @State private var last: [String: String] = [:]
+    private func sectionName(_ group: String) -> String { folded ? last[group] ?? group : group }
+    private var barNames: [String: String] {
+        ["보관함": sectionName("보관함"), "플레이리스트": sectionName("플레이리스트")]
+    }
+    private func place(_ p: MusicRoot.Pick) -> some View { BarPlaceReader(live: pick == p, folded: $folded) }
     private var libItems: [LaptopMusic.NavItem] { shell.nav.filter { $0.g == "보관함" } }
     private var lists: [LaptopMusic.NavItem] {
         let pinned = ["모든 플레이리스트", "즐겨찾는 노래"]
@@ -479,15 +530,15 @@ private struct MusicTabsModern: View {
         let _ = MotionMeter.shared.drew("뼈대")
         TabView(selection: picking) {
             Tab("홈", systemImage: "house.fill", value: MusicRoot.Pick.home) {
-                MusicStack(active: pick == .home) { MusicHomeTab() }
+                MusicStack(active: pick == .home) { MusicHomeTab() }.background(place(.home))
             }
             .customizationID("music.home")
             Tab("새로운 음악", systemImage: "square.grid.2x2.fill", value: MusicRoot.Pick.new) {
-                MusicStack(active: pick == .new) { MusicWebPage(url: "/kr/new", title: "새로운 음악", root: true) }
+                MusicStack(active: pick == .new) { MusicWebPage(url: "/kr/new", title: "새로운 음악", root: true) }.background(place(.new))
             }
             .customizationID("music.new")
             Tab("라디오", systemImage: "dot.radiowaves.left.and.right", value: MusicRoot.Pick.radio) {
-                MusicStack(active: pick == .radio) { MusicWebPage(url: "/kr/radio", title: "라디오", root: true) }
+                MusicStack(active: pick == .radio) { MusicWebPage(url: "/kr/radio", title: "라디오", root: true) }.background(place(.radio))
             }
             .customizationID("music.radio")
             if !wide {
@@ -497,25 +548,25 @@ private struct MusicTabsModern: View {
                 .customizationID("music.library")
             }
             Tab("검색", systemImage: "magnifyingglass", value: MusicRoot.Pick.search, role: .search) {
-                MusicStack(active: pick == .search) { MusicBrowser() }
+                MusicStack(active: pick == .search) { MusicBrowser() }.background(place(.search))
             }
             .customizationID("music.search")
             if wide {
-                TabSection("보관함") {
+                TabSection(sectionName("보관함")) {
                     ForEach(libItems, id: \.self) { n in
                         Tab(n.t, systemImage: MusicBrowser.navSymbol(n), value: MusicRoot.Pick.nav(n.g, n.t)) {
-                            MusicStack { MusicPageView(source: .nav(n.g, n.t), title: n.t) }.modifier(BarPlaceReader(name: n.t))
+                            MusicStack { MusicPageView(source: .nav(n.g, n.t), title: n.t) }.background(place(.nav(n.g, n.t)))
                         }
                         .customizationID("music.nav.\(n.t)")
-                        .defaultVisibility(inBar(n), for: .tabBar)
+                        .defaultVisibility(.hidden, for: .tabBar)
                     }
                 }
                 .customizationID("music.section.library.v2")
                 .defaultVisibility(.hidden, for: .tabBar)
-                TabSection("플레이리스트") {
+                TabSection(sectionName("플레이리스트")) {
                     ForEach(lists, id: \.self) { n in
                         Tab(value: MusicRoot.Pick.nav(n.g, n.t)) {
-                            MusicStack { MusicPageView(source: .nav(n.g, n.t), title: n.t) }.modifier(BarPlaceReader(name: n.t))
+                            MusicStack { MusicPageView(source: .nav(n.g, n.t), title: n.t) }.background(place(.nav(n.g, n.t)))
                         } label: {
                             Label {
                                 Text(n.t)
@@ -524,7 +575,7 @@ private struct MusicTabsModern: View {
                             }
                         }
                         .customizationID("music.list.\(n.t)")
-                        .defaultVisibility(inBar(n), for: .tabBar)
+                        .defaultVisibility(.hidden, for: .tabBar)
                     }
                 }
                 .customizationID("music.section.lists.v2")
@@ -533,7 +584,12 @@ private struct MusicTabsModern: View {
         }
         .tabViewStyle(.sidebarAdaptable)
         .tabViewCustomization($custom)
-        .onChange(of: pick) { _, new in if case .nav(let g, let t) = new { barTab = Self.barKey(g, t) } }
+        .onChange(of: pick) { _, new in if case .nav(let g, let t) = new { last[g] = t } }
+        .task(id: barNames) {
+            guard !last.isEmpty else { return }
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            if !Task.isCancelled { BarTitle.settle(folded: folded, want: barNames) }
+        }
         .tabViewSidebarBottomBar {
             if wide, let me = local.me {
                 HStack(spacing: 12) {
@@ -1695,7 +1751,18 @@ struct MusicHeader: View {
     }
 
     var body: some View {
-        if size == .regular { pad } else { phone }
+        if plain { titleOnly } else if size == .regular { pad } else { phone }
+    }
+
+    private var plain: Bool { kind == "curator" && cover == nil }
+    private var titleOnly: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            TitleRow(title: title, symbol: "", name: "", action: nil)
+            if !meta.isEmpty { Text(MusicWeb.metaDots(meta)).font(.subheadline).foregroundColor(.secondary) }
+        }
+        .padding(.horizontal, MusicMetrics.lead(size == .regular))
+        .padding(.top, 6)
+        .padding(.bottom, 4)
     }
 
     private var pad: some View {

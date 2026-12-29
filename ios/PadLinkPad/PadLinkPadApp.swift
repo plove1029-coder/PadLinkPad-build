@@ -22,11 +22,8 @@ private struct PadRoot: View {
     #else
     @StateObject private var link = Link()
     #endif
-    @StateObject private var log = EventLog.shared
 
     var body: some View {
-        ContentView()
-            .environmentObject(link)
-            .environmentObject(log)
+        ContentView().environmentObject(link)
     }
 }
