@@ -229,6 +229,23 @@ enum MusicWeb {
     }
 }
 
+@MainActor enum SideMark {
+    static let blue = UIColor { t in
+        t.userInterfaceStyle == .dark ? UIColor(red: 63 / 255, green: 142 / 255, blue: 247 / 255, alpha: 1) : .systemBlue
+    }
+    private static var made: [String: UIImage] = [:]
+
+    static func icon(_ symbol: String, dark: Bool) -> UIImage? {
+        let key = symbol + (dark ? "|d" : "|l")
+        if let i = made[key] { return i }
+        let look = UIImage.SymbolConfiguration(textStyle: .body, scale: .large)
+        let color = blue.resolvedColor(with: UITraitCollection(userInterfaceStyle: dark ? .dark : .light))
+        let i = UIImage(systemName: symbol, withConfiguration: look)?.withTintColor(color, renderingMode: .alwaysOriginal)
+        made[key] = i
+        return i
+    }
+}
+
 
 private struct MusicCloseKey: EnvironmentKey { static let defaultValue: (() -> Void)? = nil }
 extension EnvironmentValues {
@@ -582,6 +599,7 @@ private struct MusicTabsModern: View {
     @ObservedObject private var local = MusicLocal.shared
     @ObservedObject private var tint = MusicTint.shared
     @Environment(\.horizontalSizeClass) private var size
+    @Environment(\.colorScheme) private var scheme
     @AppStorage("musicTabCustomization") private var custom: TabViewCustomization
     private var wide: Bool { size == .regular }
     @State private var folded = false
@@ -619,37 +637,55 @@ private struct MusicTabsModern: View {
         })
     }
 
+    @ViewBuilder private func mark(_ symbol: String, _ p: MusicRoot.Pick) -> some View {
+        if wide, !folded, pick != p, let i = SideMark.icon(symbol, dark: scheme == .dark) {
+            Image(uiImage: i)
+        } else {
+            Image(systemName: symbol)
+        }
+    }
+
+    private func side(_ title: String, _ symbol: String, _ p: MusicRoot.Pick) -> some View {
+        Label { Text(title) } icon: { mark(symbol, p) }
+    }
+
     var body: some View {
         let _ = MotionMeter.shared.drew("뼈대")
         TabView(selection: picking) {
-            Tab("홈", systemImage: "house.fill", value: MusicRoot.Pick.home) {
+            if wide {
+                Tab(value: MusicRoot.Pick.search, role: .search) {
+                    MusicStack(active: pick == .search) { MusicBrowser() }.background(place(.search))
+                } label: { side("검색", "magnifyingglass", .search) }
+                .customizationID("music.search")
+            }
+            Tab(value: MusicRoot.Pick.home) {
                 MusicStack(active: pick == .home) { MusicHomeTab() }.background(place(.home))
-            }
+            } label: { side("홈", wide ? "house" : "house.fill", .home) }
             .customizationID("music.home")
-            Tab("새로운 음악", systemImage: "square.grid.2x2.fill", value: MusicRoot.Pick.new) {
+            Tab(value: MusicRoot.Pick.new) {
                 MusicStack(active: pick == .new) { MusicWebPage(url: "/kr/new", title: "새로운 음악", root: true) }.background(place(.new))
-            }
+            } label: { side("새로운 음악", wide ? "square.grid.2x2" : "square.grid.2x2.fill", .new) }
             .customizationID("music.new")
-            Tab("라디오", systemImage: "dot.radiowaves.left.and.right", value: MusicRoot.Pick.radio) {
+            Tab(value: MusicRoot.Pick.radio) {
                 MusicStack(active: pick == .radio) { MusicWebPage(url: "/kr/radio", title: "라디오", root: true) }.background(place(.radio))
-            }
+            } label: { side("라디오", "dot.radiowaves.left.and.right", .radio) }
             .customizationID("music.radio")
             if !wide {
                 Tab("보관함", systemImage: "music.note.square.stack.fill", value: MusicRoot.Pick.library) {
                     MusicStack(active: pick == .library) { MusicLibraryTab() }
                 }
                 .customizationID("music.library")
+                Tab("검색", systemImage: "magnifyingglass", value: MusicRoot.Pick.search, role: .search) {
+                    MusicStack(active: pick == .search) { MusicBrowser() }.background(place(.search))
+                }
+                .customizationID("music.search")
             }
-            Tab("검색", systemImage: "magnifyingglass", value: MusicRoot.Pick.search, role: .search) {
-                MusicStack(active: pick == .search) { MusicBrowser() }.background(place(.search))
-            }
-            .customizationID("music.search")
             if wide {
                 TabSection(sectionName("보관함")) {
                     ForEach(libItems, id: \.self) { n in
-                        Tab(n.t, systemImage: MusicBrowser.navSymbol(n), value: MusicRoot.Pick.nav(n.g, n.t)) {
+                        Tab(value: MusicRoot.Pick.nav(n.g, n.t)) {
                             MusicStack { MusicPageView(source: .nav(n.g, n.t), title: n.t) }.background(place(.nav(n.g, n.t)))
-                        }
+                        } label: { side(n.t, MusicBrowser.navSymbol(n), .nav(n.g, n.t)) }
                         .customizationID("music.nav.\(n.t)")
                         .defaultVisibility(.hidden, for: .tabBar)
                     }
@@ -664,7 +700,7 @@ private struct MusicTabsModern: View {
                             Label {
                                 Text(n.t)
                             } icon: {
-                                if let i = thumbs.icon(n) { Image(uiImage: i) } else { Image(systemName: MusicBrowser.navSymbol(n)) }
+                                if let i = thumbs.icon(n) { Image(uiImage: i) } else { mark(MusicBrowser.navSymbol(n), .nav(n.g, n.t)) }
                             }
                         }
                         .customizationID("music.list.\(n.t)")
@@ -676,6 +712,7 @@ private struct MusicTabsModern: View {
             }
         }
         .tabViewStyle(.sidebarAdaptable)
+        .tint(wide ? Color(uiColor: SideMark.blue) : nil)
         .tabViewCustomization($custom)
         .onChange(of: pick) { _, new in if case .nav(let g, let t) = new { last[g] = t } }
         .task(id: barNames) {

@@ -276,24 +276,23 @@ struct ArtistWide: Identifiable {
         let photo = CIImage(cgImage: cg)
         let w = photo.extent.width, h = photo.extent.height
         guard w > 1, h > 1 else { return nil }
-        let mirror = photo.transformed(by: CGAffineTransform(scaleX: 1, y: -1))
-        let whole = CGRect(x: 0, y: -h * 0.3, width: w, height: h * 1.3)
+        let whole = CGRect(x: 0, y: -(h * 0.3).rounded(), width: w, height: h + (h * 0.3).rounded())
         let square = h > w * 0.75
-        let long = square ? photo.clampedToExtent().cropped(to: CGRect(x: 0, y: -h, width: w, height: h * 2)) : photo.composited(over: mirror)
+        let long = photo.clampedToExtent()
         let pt: Double = Double(w) / (square ? 390 : 1086)
-        let soft = long.clampedToExtent().applyingGaussianBlur(sigma: pt * 10)
+        let soft = long.applyingGaussianBlur(sigma: pt * 10)
         func ramp(_ a: CGFloat, _ b: CGFloat) -> CIImage? {
             CIFilter(name: "CILinearGradient", parameters: [
                 "inputPoint0": CIVector(x: 0, y: h * (1 - a)), "inputPoint1": CIVector(x: 0, y: h * (1 - b)),
                 "inputColor0": CIColor(red: 0, green: 0, blue: 0), "inputColor1": CIColor(red: 1, green: 1, blue: 1),
-            ])?.outputImage?.cropped(to: whole)
+            ])?.outputImage
         }
         func blend(_ top: CIImage, over under: CIImage, _ mask: CIImage) -> CIImage {
             top.applyingFilter("CIBlendWithMask", parameters: ["inputBackgroundImage": under, "inputMaskImage": mask])
         }
         guard let blurIn = ramp(0.6, 1), let fadeIn = ramp(0.5, 1.3) else { return nil }
-        let flat = CIImage(color: CIColor(color: fill)).cropped(to: whole)
-        let out = blend(flat, over: blend(soft.cropped(to: whole), over: long.cropped(to: whole), blurIn), fadeIn)
+        let flat = CIImage(color: CIColor(color: fill))
+        let out = blend(flat, over: blend(soft, over: long, blurIn), fadeIn).cropped(to: whole)
         let ctx = CIContext(options: [.workingColorSpace: NSNull(), .outputColorSpace: NSNull()])
         guard let made = ctx.createCGImage(out, from: whole, format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)) else { return nil }
         plate = UIImage(cgImage: made)
