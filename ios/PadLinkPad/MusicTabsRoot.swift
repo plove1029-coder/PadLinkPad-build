@@ -43,6 +43,9 @@ enum MusicWeb {
         let f: String?
         let b: String?
         let l: [Who]?
+        let p: String?
+        let pc: String?
+        let np: Bool?
     }
     struct Who: Decodable, Hashable {
         let t: String
@@ -696,6 +699,7 @@ private struct MusicTabsModern: View {
             ZStack {
                 tint.sidebar ?? Color.clear
                 if let f = tint.artist { ArtistBackdrop(field: f) }
+                if let w = tint.wide { ArtistWideBackdrop(wide: w) }
             }
             .ignoresSafeArea()
         }
@@ -1329,6 +1333,7 @@ struct MusicShelf: View {
     var cover: String? = nil
     var artist = false
     var years = false
+    var titled = true
     @Environment(\.musicArtistBase) private var paint
     @Environment(\.horizontalSizeClass) private var size
     private var wide: Bool { size == .regular }
@@ -1337,7 +1342,7 @@ struct MusicShelf: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if let t = section.t, !t.isEmpty { MusicShelfTitle(title: t, more: section.more, compact: numbered, artist: artist, rows: section.k == "track") }
+            if titled, let t = section.t, !t.isEmpty { MusicShelfTitle(title: t, more: section.more, compact: numbered, artist: artist, rows: section.k == "track") }
             else if !(numbered && section.k == "list") { Color.clear.frame(height: 14) }
             content
         }
@@ -1752,14 +1757,31 @@ struct MusicWebPage: View {
     @State private var width: CGFloat = UIScreen.main.bounds.width
     @State private var shareURL: URL?
     @State private var field: ArtistField?
+    @State private var hero: ArtistWide?
+    @State private var scrolled = ArtistScroll()
+    @State private var inset: CGFloat = 0
     @Environment(\.horizontalSizeClass) private var size
     @Environment(\.colorScheme) private var scheme
 
     private var isArtist: Bool { page?.head?.k == "artist" }
-    private var artistBase: UIColor? { isArtist && scheme == .dark ? field?.base : nil }
+    private var isWide: Bool { isArtist && page?.head?.p != nil && size == .regular && width >= 600 }
+    private var artistBase: UIColor? {
+        if isWide { return ArtistWide.fill(page?.head?.pc) }
+        return isArtist && scheme == .dark ? field?.base : nil
+    }
     private func ink(_ h: MusicWeb.Head) -> Color? {
         if h.k == "artist" { return artistBase.map { Color($0) } }
-        return scheme == .dark && size != .regular ? MusicWeb.deep(h.c) : nil
+        if size == .regular { return padAlbum }
+        return scheme == .dark ? MusicWeb.deep(h.c) : nil
+    }
+    private var padAlbum: Color? {
+        guard scheme == .dark, size == .regular, ["album", "playlist"].contains(page?.head?.k ?? "") else { return nil }
+        return MusicWeb.padDeep(page?.head?.c)
+    }
+    private var newest: MusicWeb.Item? {
+        guard isArtist, size == .regular, width >= 600, let s = page?.sections, s.count > 1,
+              s[0].k == "square", s[0].items.count == 1, s[0].items[0].h != nil, s[1].k == "track" else { return nil }
+        return s[0].items[0]
     }
 
     private var shades: (top: Color, list: UIColor, low: Color)? {
@@ -1786,6 +1808,8 @@ struct MusicWebPage: View {
                                     ? { () async -> Bool in await LaptopMusic.shared.addLink(h.u ?? "") } : nil,
                                 people: h.l ?? [],
                                 about: h.k == "artist" ? h.d ?? h.m : nil,
+                                photo: h.np != true && !isWide,
+                                tall: isWide ? width / 2 + 39 - inset : nil,
                                 play: {
                                     if let top, let u = top.u {
                                         LaptopMusic.shared.playLink(u, title: top.t, artist: top.sub.isEmpty ? h.t : top.sub,
@@ -1802,9 +1826,15 @@ struct MusicWebPage: View {
                         .padding(.horizontal, MusicMetrics.lead(size == .regular))
                         .padding(.top, 20)
                 }
-                ForEach(Array(sections.enumerated()), id: \.offset) { i, s in
+                if let newest {
+                    HStack(alignment: .top, spacing: 0) {
+                        ArtistNewest(title: sections[0].t ?? "", item: newest, width: MusicMetrics.column(true, width))
+                        MusicShelf(section: sections[1], width: width, artist: true, years: true)
+                    }
+                }
+                ForEach(Array(sections.enumerated()).dropFirst(newest == nil ? 0 : 2), id: \.offset) { i, s in
                     MusicShelf(section: s, width: width, numbered: page?.head?.k == "album", albumArtist: page?.head?.s, album: page?.head?.t, focus: focus,
-                               cover: page?.head?.a, artist: isArtist, years: url.contains("/artist/"))
+                               cover: page?.head?.a, artist: isArtist, years: url.contains("/artist/"), titled: !(seeAll && i == 0))
                         .background(sh != nil && listAt.map { i > $0 } == true ? sh?.low : nil)
                     if s.k == "list", page?.head?.k == "album" {
                         let lines = MusicWeb.footer(page?.head?.f, durations: s.items.map { $0.dur })
@@ -1822,14 +1852,28 @@ struct MusicWebPage: View {
             }
             .environment(\.musicAlbumBase, sh?.list)
             .environment(\.musicArtistBase, artistBase)
+            .environment(\.colorScheme, isWide ? .dark : scheme)
             .background(GeometryReader { g in
-                Color.clear.onAppear { width = g.size.width }.onChange(of: g.size.width) { width = $0 }
+                Color.clear
+                    .onAppear { width = g.size.width; scrolled.width = g.size.width }
+                    .onChange(of: g.size.width) { width = $0; scrolled.width = $0 }
+                    .onChange(of: g.frame(in: .global).minY) { if isWide { follow($0) } }
             })
         }
+        .modifier(ArtistTopFade(on: isArtist && size == .regular))
+        .background(GeometryReader { g in
+            let area = [g.safeAreaInsets.top, g.frame(in: .global).minY]
+            Color.clear
+                .onAppear { inset = area[0]; scrolled.top = area[1] }
+                .onChange(of: area) { inset = $0[0]; scrolled.top = $0[1] }
+        })
         .background(tint.ignoresSafeArea().modifier(SidebarExtend(on: size == .regular && field != nil)))
         .background { if field != nil { tint.ignoresSafeArea() } }
         .onAppear { tintSidebar() }
-        .onDisappear { if let field, MusicTint.shared.artist?.id == field.id { MusicTint.shared.artist = nil } }
+        .onDisappear {
+            if let field, MusicTint.shared.artist?.id == field.id { MusicTint.shared.artist = nil }
+            if let hero, MusicTint.shared.wide?.id == hero.id { MusicTint.shared.wide = nil }
+        }
         .toolbar {
             ToolbarItemGroup(placement: .navigationBarTrailing) {
                 if ["album", "playlist"].contains(page?.head?.k ?? ""), let u = page?.head?.u, let link = URL(string: u) {
@@ -1843,11 +1887,42 @@ struct MusicWebPage: View {
         .sheet(item: Binding(get: { shareURL.map { ShareItem(url: $0) } }, set: { if $0 == nil { shareURL = nil } })) { s in
             ShareSheet(items: [s.url])
         }
-        .navigationTitle(root ? title : (page?.head == nil ? (page?.title ?? title) : ""))
+        .navigationTitle(root || seeAll ? title : (page?.head == nil ? (page?.title ?? title) : ""))
         .musicTabTitle(root && size != .regular, title: title)
         .modifier(MusicToast())
         .task { await load() }
-        .task(id: page?.head?.a) { await paintArtist() }
+        .task(id: "\(isWide)\(page?.head?.a ?? "")") { await paintArtist() }
+        .task(id: isWide) { await paintWide() }
+    }
+
+    private var seeAll: Bool {
+        guard url.contains("/artist/"), !title.isEmpty, let p = page, p.head == nil, let first = p.sections?.first?.t else { return false }
+        return first == p.title
+    }
+
+    private func follow(_ y: CGFloat) {
+        let now = min(max(scrolled.top - y, -400), width)
+        if abs(now - scrolled.y) >= 0.5 { scrolled.y = now }
+    }
+
+    @MainActor private func paintWide() async {
+        guard isWide, hero == nil, let u = MusicWeb.art(page?.head?.p, width, width / 2) else { return }
+        let fill = ArtistWide.fill(page?.head?.pc), at = scrolled
+        for attempt in 1...3 {
+            if let res = try? await URLSession.shared.data(from: u), (res.1 as? HTTPURLResponse)?.statusCode == 200 {
+                let bytes = res.0
+                let made: ArtistWide? = await Task.detached(priority: .userInitiated) { () -> ArtistWide? in
+                    guard let img = UIImage(data: bytes) else { return nil }
+                    return ArtistWide(img, fill: fill, scroll: at)
+                }.value
+                guard !Task.isCancelled, made != nil else { return }
+                hero = made
+                tintSidebar()
+                return
+            }
+            try? await Task.sleep(nanoseconds: UInt64(attempt) * 600_000_000)
+            if Task.isCancelled { return }
+        }
     }
 
     private static func topSong(_ sections: [MusicWeb.Section]) -> MusicWeb.Item? {
@@ -1855,7 +1930,7 @@ struct MusicWebPage: View {
     }
 
     @MainActor private func paintArtist() async {
-        guard isArtist, field == nil, let u = MusicWeb.art(page?.head?.a, 100, 100),
+        guard isArtist, !isWide, field == nil, let u = MusicWeb.art(page?.head?.a, 100, 100),
               let res = try? await URLSession.shared.data(from: u) else { return }
         let bytes = res.0
         let made: ArtistField? = await Task.detached(priority: .userInitiated) { () -> ArtistField? in
@@ -1868,8 +1943,13 @@ struct MusicWebPage: View {
     }
 
     private func tintSidebar() {
-        guard size == .regular, let field else { return }
-        MusicTint.shared.artist = field
+        guard size == .regular else { return }
+        if isWide {
+            if let hero { MusicTint.shared.wide = hero; MusicTint.shared.artist = nil }
+        } else if let field {
+            MusicTint.shared.artist = field
+            MusicTint.shared.wide = nil
+        }
     }
 
     @ViewBuilder private var tint: some View {
@@ -1877,6 +1957,13 @@ struct MusicWebPage: View {
             LinearGradient(stops: [.init(color: sh.top, location: 0), .init(color: sh.top, location: 0.17),
                                    .init(color: Color(sh.list), location: 0.48), .init(color: Color(sh.list), location: 1)],
                            startPoint: .top, endPoint: .bottom)
+        } else if isWide {
+            ZStack {
+                Color(ArtistWide.fill(page?.head?.pc))
+                if let hero { ArtistWideBackdrop(wide: hero) }
+            }
+        } else if let c = padAlbum {
+            c
         } else if isArtist {
             ZStack {
                 if scheme == .dark {
@@ -1914,6 +2001,89 @@ private struct WaitingMark: ViewModifier {
     let color: Color
     func body(content: Content) -> some View {
         content.opacity(on ? 0 : 1).overlay { if on { ProgressView().tint(color) } }
+    }
+}
+
+private struct ArtistTopFade: ViewModifier {
+    let on: Bool
+    @ViewBuilder func body(content: Content) -> some View {
+        if on {
+            content.mask {
+                VStack(spacing: 0) {
+                    LinearGradient(stops: [.init(color: .clear, location: 0.25), .init(color: .black, location: 1)], startPoint: .top, endPoint: .bottom)
+                        .frame(height: 32)
+                    Color.black
+                }
+                .ignoresSafeArea()
+            }
+        } else {
+            content
+        }
+    }
+}
+
+private struct ArtistNewest: View {
+    let title: String
+    let item: MusicWeb.Item
+    let width: CGFloat
+    @Environment(\.musicArtistBase) private var paint
+    @State private var adding = false
+    @State private var added = false
+
+    private static let art: CGFloat = 153
+    private var faint: Color { paint.map { MusicWeb.lift($0, 134) } ?? .secondary }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            MusicShelfTitle(title: title, artist: true)
+            HStack(spacing: 16) {
+                MusicWebTap(item: item) {
+                    MusicWebArt(item: item, w: Self.art, h: Self.art)
+                        .frame(width: Self.art, height: Self.art)
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .accessibilityLabel(item.title)
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    MusicWebTap(item: item) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(item.h ?? "").font(.footnote).foregroundColor(faint).lineLimit(1)
+                            HStack(spacing: 4) {
+                                Text(item.title).font(.subheadline.weight(.semibold)).foregroundColor(.primary).lineLimit(3)
+                                    .multilineTextAlignment(.leading)
+                                if item.e == true { MusicRow.explicitBadge }
+                            }
+                            if !item.sub.isEmpty { Text(item.sub).font(.footnote).foregroundColor(faint).lineLimit(1) }
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    if let u = item.u { plus(u) }
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.leading, MusicMetrics.lead(true))
+        }
+        .frame(width: width + MusicMetrics.gap(true), alignment: .leading)
+    }
+
+    private func plus(_ u: String) -> some View {
+        Button {
+            guard !adding, !added else { return }
+            adding = true
+            Task {
+                let ok = await LaptopMusic.shared.addLink(u)
+                await MainActor.run { adding = false; added = ok }
+            }
+        } label: {
+            ZStack {
+                if adding { ProgressView() }
+                else { Image(systemName: added ? "checkmark" : "plus").font(.subheadline.weight(.semibold)).foregroundColor(.primary) }
+            }
+            .frame(width: 32, height: 32).contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .modifier(RoundBack(on: paint != nil))
+        .disabled(adding || added)
+        .accessibilityLabel(added ? "보관함에 추가됨" : "보관함에 추가")
     }
 }
 
@@ -1981,6 +2151,8 @@ struct MusicHeader: View {
     var waiting: Bool? = nil
     var people: [MusicWeb.Who] = []
     var about: String? = nil
+    var photo = true
+    var tall: CGFloat? = nil
     let play: () -> Void
     let shuffle: () -> Void
     @Environment(\.horizontalSizeClass) private var size
@@ -2038,12 +2210,13 @@ struct MusicHeader: View {
 
     private var artist: some View {
         let wide = size == .regular
-        let photo: CGFloat = wide ? 192 : min(192, UIScreen.main.bounds.width * 0.45)
+        let round: CGFloat = wide ? 192 : min(192, UIScreen.main.bounds.width * 0.45)
         let side: CGFloat = wide ? 48 : 44
+        let above: CGFloat = photo ? (wide ? 32 : 24) : 0
         return VStack(spacing: 0) {
-            art.frame(width: photo, height: photo)
+            if photo { art.frame(width: round, height: round) }
             Text(title).font((wide ? Font.largeTitle : .title).weight(.bold)).multilineTextAlignment(.center)
-                .padding(.top, wide ? 32 : 24)
+                .padding(.top, above)
             if playable || about != nil {
                 HStack(spacing: 24) {
                     if about != nil { tell(side) } else { Color.clear.frame(width: side, height: side).accessibilityHidden(true) }
@@ -2057,8 +2230,9 @@ struct MusicHeader: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.horizontal, MusicMetrics.lead(wide))
-        .padding(.top, wide ? 32 : 14)
+        .padding(.top, wide ? (photo ? 32 : 21) : 14)
         .padding(.bottom, wide ? 3 : 0)
+        .frame(minHeight: tall.map { max($0, 0) }, alignment: .bottom)
     }
 
     private func tell(_ side: CGFloat) -> some View {
@@ -2069,7 +2243,10 @@ struct MusicHeader: View {
         .buttonStyle(.plain)
         .modifier(RoundBack(on: ink != nil))
         .accessibilityLabel("소개")
-        .sheet(isPresented: $telling) { ArtistAbout(name: title, text: about ?? "") }
+        .sheet(isPresented: $telling) {
+            ArtistAbout(name: title, text: about ?? "")
+                .environment(\.colorScheme, UIScreen.main.traitCollection.userInterfaceStyle == .dark ? .dark : .light)
+        }
     }
 
     private var plain: Bool { kind == "curator" && cover == nil }

@@ -209,6 +209,7 @@ final class MusicTint: ObservableObject {
     static let shared = MusicTint()
     @Published var sidebar: Color?
     @Published var artist: ArtistField?
+    @Published var wide: ArtistWide?
 }
 
 struct SidebarExtend: ViewModifier {

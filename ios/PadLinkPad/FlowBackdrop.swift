@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import CoreImage
 import QuartzCore
 
 struct FlowBackdrop: View {
@@ -254,6 +255,104 @@ struct ArtistBackdrop: View {
         let all = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap { $0.windows }
         let size = (all.first { $0.isKeyWindow } ?? all.first)?.bounds.size ?? own
         return CGSize(width: max(size.width, own.width), height: max(size.height, own.height))
+    }
+}
+
+final class ArtistScroll: ObservableObject {
+    @Published var y: CGFloat = 0
+    @Published var width: CGFloat = 0
+    var top: CGFloat = 0
+}
+
+struct ArtistWide: Identifiable {
+    let id = UUID()
+    let plate: UIImage
+    let haze: UIImage?
+    let fill: UIColor
+    let scroll: ArtistScroll
+
+    init?(_ img: UIImage, fill: UIColor, scroll: ArtistScroll) {
+        guard let cg = img.cgImage else { return nil }
+        let photo = CIImage(cgImage: cg)
+        let w = photo.extent.width, h = photo.extent.height
+        guard w > 1, h > 1 else { return nil }
+        let mirror = photo.transformed(by: CGAffineTransform(scaleX: 1, y: -1))
+        let whole = CGRect(x: 0, y: -h * 0.3, width: w, height: h * 1.3)
+        let long = photo.composited(over: mirror)
+        let soft = long.clampedToExtent().applyingGaussianBlur(sigma: Double(w) * 20 / 2172)
+        func ramp(_ a: CGFloat, _ b: CGFloat) -> CIImage? {
+            CIFilter(name: "CILinearGradient", parameters: [
+                "inputPoint0": CIVector(x: 0, y: h * (1 - a)), "inputPoint1": CIVector(x: 0, y: h * (1 - b)),
+                "inputColor0": CIColor(red: 0, green: 0, blue: 0), "inputColor1": CIColor(red: 1, green: 1, blue: 1),
+            ])?.outputImage?.cropped(to: whole)
+        }
+        func blend(_ top: CIImage, over under: CIImage, _ mask: CIImage) -> CIImage {
+            top.applyingFilter("CIBlendWithMask", parameters: ["inputBackgroundImage": under, "inputMaskImage": mask])
+        }
+        guard let blurIn = ramp(0.6, 1), let fadeIn = ramp(0.5, 1.3) else { return nil }
+        let flat = CIImage(color: CIColor(color: fill)).cropped(to: whole)
+        let out = blend(flat, over: blend(soft.cropped(to: whole), over: long.cropped(to: whole), blurIn), fadeIn)
+        let ctx = CIContext(options: [.workingColorSpace: NSNull(), .outputColorSpace: NSNull()])
+        guard let made = ctx.createCGImage(out, from: whole, format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)) else { return nil }
+        plate = UIImage(cgImage: made)
+        let small = CGAffineTransform(scaleX: 0.125, y: 0.125)
+        let hazy = CIImage(cgImage: made).clampedToExtent().applyingGaussianBlur(sigma: Double(w) * 60 / 2172).transformed(by: small)
+        let box = CGRect(x: 0, y: 0, width: CGFloat(made.width) / 8, height: CGFloat(made.height) / 8).integral
+        haze = ctx.createCGImage(hazy, from: box, format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)).map { UIImage(cgImage: $0) }
+        self.fill = fill
+        self.scroll = scroll
+    }
+
+    static func fill(_ hex: String?) -> UIColor {
+        guard let hex, hex.count == 6, let v = UInt32(hex, radix: 16) else { return UIColor(white: 0.15, alpha: 1) }
+        let r = CGFloat((v >> 16) & 0xff) / 255, g = CGFloat((v >> 8) & 0xff) / 255, b = CGFloat(v & 0xff) / 255
+        func linear(_ x: CGFloat) -> CGFloat { x <= 0.04045 ? x / 12.92 : pow((x + 0.055) / 1.055, 2.4) }
+        let light: CGFloat = 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+        let k: CGFloat = light > 0.13 ? pow(0.13 / light, 1 / 2.2) : 1
+        return UIColor(red: r * k, green: g * k, blue: b * k, alpha: 1)
+    }
+}
+
+struct ArtistWideBackdrop: View {
+    let wide: ArtistWide
+    @ObservedObject private var scroll: ArtistScroll
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    init(wide: ArtistWide) {
+        self.wide = wide
+        scroll = wide.scroll
+    }
+
+    var body: some View {
+        GeometryReader { g in
+            let w = scroll.width > 0 ? min(scroll.width, g.size.width) : g.size.width
+            let h = w * wide.plate.size.height / max(wide.plate.size.width, 1)
+            let side = g.size.width > w + 1
+            let pull = max(0, -scroll.y) / max(w / 2, 1)
+            let gone = scroll.y / max(w / 2, 1) - 0.3
+            ZStack(alignment: .topTrailing) {
+                Color(wide.fill)
+                ZStack {
+                    sheet(wide.plate, w, h, side)
+                    if let haze = wide.haze, gone > 0 { sheet(haze, w, h, side).opacity(min(1, gone / 0.3)) }
+                }
+                .opacity(min(1, max(0, 1 - gone / 0.6)))
+                .scaleEffect(1 + pull, anchor: UnitPoint(x: side ? 0.75 : 0.5, y: 0))
+                .offset(y: -max(0, scroll.y) * 0.4)
+            }
+            .frame(width: g.size.width, height: g.size.height, alignment: .topTrailing)
+        }
+        .clipped()
+        .modifier(FadeOver(soft: !reduceMotion))
+        .id(wide.id)
+        .accessibilityHidden(true)
+    }
+
+    private func sheet(_ img: UIImage, _ w: CGFloat, _ h: CGFloat, _ side: Bool) -> some View {
+        HStack(spacing: 0) {
+            if side { Image(uiImage: img).resizable().scaleEffect(x: -1).frame(width: w, height: h) }
+            Image(uiImage: img).resizable().frame(width: w, height: h)
+        }
     }
 }
 
