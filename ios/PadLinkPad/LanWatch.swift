@@ -16,6 +16,7 @@ final class LanWatch: @unchecked Sendable {
         if command.hasPrefix("MUSIC NOW") { return 30 }
         if command.hasPrefix("MUSIC ") || command.hasPrefix("SEND ") { return 120 }
         if command.hasPrefix("GETF") { return 120 }
+        if command.hasPrefix("DRAGGET") { return 120 }
         if command.hasPrefix("PUT") { return 60 }
         return 30
     }

@@ -44,6 +44,7 @@ struct ContentView: View {
             OnboardingView { showOnboarding = false }
         }
         .fullScreenCover(isPresented: $screen) { ScreenView() }
+        .background(DropOut(link: link))
         .modifier(Incoming(link: link))
         .fileImporter(isPresented: $picking, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
             switch result {

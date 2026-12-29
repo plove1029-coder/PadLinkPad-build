@@ -10,7 +10,8 @@ final class Link: NSObject, ObservableObject {
     static let typeHello: UInt8 = 1, typeClipboard: UInt8 = 2, typeEvent: UInt8 = 3,
         typeImage: UInt8 = 4, typeLan: UInt8 = 5, typeFile: UInt8 = 6, typeLock: UInt8 = 7,
         typeDiag: UInt8 = 8,
-        typePiece: UInt8 = 9, typeAsk: UInt8 = 10, typeStart: UInt8 = 11, typeResult: UInt8 = 12
+        typePiece: UInt8 = 9, typeAsk: UInt8 = 10, typeStart: UInt8 = 11, typeResult: UInt8 = 12,
+        typeDrag: UInt8 = 13, typeDragReply: UInt8 = 14
     static weak var shared: Link?
     private static let first: UInt8 = 1, last: UInt8 = 2
 
@@ -802,12 +803,12 @@ final class Link: NSObject, ObservableObject {
         return "\(what). 노트북과 같은 Wi-Fi인지 확인해 주세요"
     }
 
-    private static func safeName(_ n: String) -> String {
+    static func safeName(_ n: String) -> String {
         let s = (n as NSString).lastPathComponent.replacingOccurrences(of: ":", with: "_")
         return s.isEmpty || s == "." || s == ".." ? "받은 파일" : s
     }
 
-    private static func unique(_ url: URL) -> URL {
+    static func unique(_ url: URL) -> URL {
         guard FileManager.default.fileExists(atPath: url.path) else { return url }
         let stem = url.deletingPathExtension().lastPathComponent, ext = url.pathExtension
         let dir = url.deletingLastPathComponent()
@@ -1215,6 +1216,17 @@ final class Link: NSObject, ObservableObject {
         activity(l.done, text: l.isText)
     }
 
+    func keepDragged(_ text: String) {
+        lastFromLaptop = text
+        let seen = lastChange, before = UIPasteboard.general.changeCount
+        UIPasteboard.general.setItems([["public.utf8-plain-text": text]], options: [.localOnly: true])
+        lastChange = UIPasteboard.general.changeCount
+        late = nil
+        settle(Late(item: ["public.utf8-plain-text": text], name: "클립보드", size: "\(text.count)자",
+                    done: "텍스트를 받았어요 (\(text.count)자)", failed: "텍스트를 받지 못했어요",
+                    isText: true, front: frontChange, at: Date()), seen: seen, before: before)
+    }
+
     private func deliver(type: UInt8, text: String) {
         switch type {
         case Self.typeClipboard:
@@ -1259,6 +1271,9 @@ final class Link: NSObject, ObservableObject {
                 event("파일 알림 받음(\(id))")
                 receiveFile(id: id, name: name, size: (o["size"] as? NSNumber)?.int64Value ?? 0)
             }
+        case Self.typeDrag:
+            let o = Self.json(text)
+            DispatchQueue.main.async { DragIn.shared.handle(o) }
         case Self.typeStart:
             onStart(Self.json(text))
         case Self.typeResult:
@@ -1468,7 +1483,8 @@ extension Link: CBPeripheralDelegate {
         bleOn = true
         let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
         let app = lanMode ? "PadLinkPhone" : "PadLinkPad"
-        sendBle(type: Self.typeHello, text: "{\"app\":\"\(app)\",\"ver\":\"\(ver)\"}")
+        let can = lanMode ? "" : ",\"drag\":1"
+        sendBle(type: Self.typeHello, text: "{\"app\":\"\(app)\",\"ver\":\"\(ver)\"\(can)}")
         if LanClient.shared.trusts(ble: p.identifier) { openBle(p); return }
         bleStatus("처음 보는 블루투스 기기라 노트북이 맞는지 확인하는 중", .connecting)
         DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
