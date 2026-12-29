@@ -477,60 +477,45 @@ private struct BarPlaceReader: View {
             }
         }
         event("음악 막대: \(folded ? "접음" : "폄"), 묶음 글 \(seen.joined(separator: "·"))")
-        if folded { await redraw(bar, want: want) }
+        if folded { await paint(bar, want.filter { $0.key != $0.value }) }
     }
 
-    private static func redraw(_ bar: UITabBarController, want: [String: String]) async {
-        let names = want.filter { $0.key != $0.value }
-        func old() -> [UIView] { names.keys.flatMap { stale(bar.view.window, $0) } }
+    private static func paint(_ bar: UITabBarController, _ names: [String: String]) async {
         guard !names.isEmpty else { return }
-        guard !old().isEmpty else { return event("음악 막대: 뜬 글에 옛 이름 없음") }
-        let groups = bar.tabs.compactMap { $0 as? UITabGroup }
-        let steps: [(String, @MainActor () -> Void)] = [
-            ("글 다시 넣기", {
-                for g in groups where names.values.contains(g.title) {
-                    let t = g.title
-                    g.title = t + " "
-                    g.title = t
-                }
-            }),
-            ("막대 껐다 켜기", {
-                UIView.performWithoutAnimation {
-                    bar.setTabBarHidden(true, animated: false)
-                    bar.setTabBarHidden(false, animated: false)
-                }
-            }),
-            ("글자 직접", {
-                for (from, to) in names {
-                    for l in stale(bar.view.window, from).compactMap({ $0 as? UILabel }) {
-                        l.text = to
-                        l.invalidateIntrinsicContentSize()
-                        var up: UIView? = l.superview
-                        for _ in 0..<4 { up?.setNeedsLayout(); up = up?.superview }
-                    }
-                }
-            }),
-        ]
-        for (name, act) in steps {
-            act()
-            try? await Task.sleep(nanoseconds: 300_000_000)
-            if Task.isCancelled { return }
-            if old().isEmpty { return event("음악 막대: 「\(name)」로 바뀜") }
+        let start = Date()
+        var count = 0, last = 0
+        while Date().timeIntervalSince(start) < 1.5, !Task.isCancelled {
+            for l in labels(bar.view.window) {
+                guard let text = l.text else { continue }
+                let mine = painted.object(forKey: l) as? [String] ?? []
+                let group: String = mine.count == 2 && mine[1] == text ? mine[0] : text
+                guard let to = names[group], to != text else { continue }
+                painted.setObject([group, to] as NSArray, forKey: l)
+                l.text = to
+                l.invalidateIntrinsicContentSize()
+                var up: UIView? = l.superview
+                for _ in 0..<4 { up?.setNeedsLayout(); up = up?.superview }
+                count += 1
+                last = Int(Date().timeIntervalSince(start) * 1000)
+            }
+            try? await Task.sleep(nanoseconds: 16_000_000)
         }
-        let kinds = Set(old().map { String(describing: type(of: $0)) }).sorted().joined(separator: ", ")
-        event("음악 막대: 옛 이름이 그대로(\(kinds))")
+        event("음악 막대: 글자 \(count)번 바꿈, 마지막 \(last)ms")
     }
 
-    private static func stale(_ root: UIView?, _ word: String) -> [UIView] {
-        guard let root else { return [] }
-        var found: [UIView] = []
+    private static let painted = NSMapTable<UILabel, NSArray>.weakToStrongObjects()
+
+    private static func labels(_ window: UIWindow?) -> [UILabel] {
+        guard let window else { return [] }
+        var found: [UILabel] = []
         func walk(_ v: UIView) {
-            guard !v.isHidden, v.alpha > 0.01, !(v is UINavigationBar) else { return }
-            let hit = (v as? UILabel)?.text == word || v.accessibilityLabel == word
-            if hit, v.bounds.width > 0, v.convert(v.bounds, to: nil).midY < 110 { found.append(v) }
+            guard !(v is UINavigationBar) else { return }
+            let r = v.convert(v.bounds, to: nil)
+            if r.minY > 130 { return }
+            if let l = v as? UILabel, r.midY < 110, r.midX > window.bounds.width / 4 { found.append(l) }
             for k in v.subviews { walk(k) }
         }
-        walk(root)
+        walk(window)
         return found
     }
 }
@@ -642,8 +627,7 @@ private struct MusicTabsModern: View {
         .onChange(of: pick) { _, new in if case .nav(let g, let t) = new { last[g] = t } }
         .task(id: barNames) {
             guard !last.isEmpty else { return }
-            try? await Task.sleep(nanoseconds: 500_000_000)
-            if !Task.isCancelled { await BarTitle.settle(folded: folded, want: barNames) }
+            await BarTitle.settle(folded: folded, want: barNames)
         }
         .tabViewSidebarBottomBar {
             if wide, let me = local.me {
@@ -1773,6 +1757,14 @@ struct MusicWebPage: View {
 }
 
 
+private struct WaitingMark: ViewModifier {
+    let on: Bool
+    let color: Color
+    func body(content: Content) -> some View {
+        content.opacity(on ? 0 : 1).overlay { if on { ProgressView().tint(color) } }
+    }
+}
+
 struct MusicHeader: View {
     let kind: String
     let title: String
@@ -1784,6 +1776,8 @@ struct MusicHeader: View {
     var badge: String? = nil
     var ink: Color? = nil
     var add: (() async -> Bool)? = nil
+    var opening = false
+    var waiting: Bool? = nil
     let play: () -> Void
     let shuffle: () -> Void
     @Environment(\.horizontalSizeClass) private var size
@@ -1835,6 +1829,7 @@ struct MusicHeader: View {
                             if canShuffle {
                                 Button(action: shuffle) {
                                     Image(systemName: "shuffle").font(.system(size: 18, weight: .semibold)).foregroundColor(.primary)
+                                        .modifier(WaitingMark(on: waiting == true, color: .primary))
                                         .frame(width: 48, height: 48).contentShape(Circle())
                                 }
                                 .buttonStyle(.plain)
@@ -1846,6 +1841,7 @@ struct MusicHeader: View {
                                     Image(systemName: "play.fill").font(.system(size: 14, weight: .bold))
                                     Text("재생").font(.headline)
                                 }
+                                .modifier(WaitingMark(on: waiting == false, color: ink ?? .black))
                                 .foregroundColor(ink ?? .black)
                                 .frame(width: 160, height: 48)
                                 .background(Color.white, in: Capsule())
@@ -1919,6 +1915,7 @@ struct MusicHeader: View {
                     if canShuffle {
                         Button(action: shuffle) {
                             Image(systemName: "shuffle").font(.system(size: 18.9, weight: .semibold)).foregroundColor(.primary)
+                                .modifier(WaitingMark(on: waiting == true, color: .primary))
                                 .frame(width: b, height: b).contentShape(Circle())
                         }
                         .buttonStyle(.plain)
@@ -1932,6 +1929,7 @@ struct MusicHeader: View {
                             Image(systemName: "play.fill").font(.system(size: 17.7, weight: .bold))
                             Text("재생").font(.body.weight(.bold))
                         }
+                        .modifier(WaitingMark(on: waiting == false, color: ink ?? .black))
                         .foregroundColor(ink ?? .black)
                         .frame(width: 160, height: b)
                         .background(Color.white, in: Capsule())
@@ -1954,7 +1952,7 @@ struct MusicHeader: View {
                         }
                         .buttonStyle(.plain)
                         .modifier(RoundBack(on: base != nil))
-                        .disabled(adding || added)
+                        .disabled(adding || added || opening)
                         .accessibilityLabel(added ? "보관함에 있음" : "보관함에 추가")
                     } else if canShuffle {
                         Color.clear.frame(width: b, height: b).accessibilityHidden(true)

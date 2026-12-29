@@ -3562,6 +3562,7 @@ struct MusicPageView: View {
     @State private var localAuthor: String?
     @State private var localShare: URL?
     @State private var held: (item: LaptopMusic.Item, how: LaptopMusic.PlayHow, tries: Int)?
+    @State private var heldAll: Bool?
     private var early: Bool { !fresh && page?.ctx == nil && !items.isEmpty }
     private var deep: Color? {
         guard scheme == .dark else { return nil }
@@ -3673,7 +3674,7 @@ struct MusicPageView: View {
                                rowBackground: deepTop.map { _ in Color.clear }, hideLastLine: !footer.isEmpty && end, padList: padList,
                                tableWidth: tableWidth, hold: early ? { hold($0, $1) } : nil, waiting: held?.item.i)
                 }
-                if (fresh || early) && !end && problem.isEmpty {
+                if (fresh || early && page?.head?.k != "album") && !end && problem.isEmpty {
                     HStack(spacing: 12) {
                         ProgressView().frame(minWidth: 28)
                         Text("더 불러오는 중").font(.subheadline).foregroundStyle(.secondary)
@@ -3756,6 +3757,7 @@ struct MusicPageView: View {
         .onChange(of: page?.ctx) { _ in if padList { MusicTint.shared.sidebar = deep } }
         .onDisappear {
             held = nil
+            heldAll = nil
             if padList { MusicTint.shared.sidebar = nil }
         }
         .modifier(WidthReader(width: $width))
@@ -3816,9 +3818,10 @@ struct MusicPageView: View {
                 Task { await remember() }
                 Task { await applyLocal() }
                 Task { playHeld() }
-            } else { held = nil; problem = r.note ?? "열 수 없어요" }
+            } else { held = nil; heldAll = nil; problem = r.note ?? "열 수 없어요" }
         } catch {
             held = nil
+            heldAll = nil
             if !Task.isCancelled { problem = "노트북에 연결할 수 없어요. 같은 Wi-Fi인지 확인해 주세요" }
         }
         if fresh, page?.head != nil {
@@ -3873,12 +3876,25 @@ struct MusicPageView: View {
         coverHex = MusicWeb.averageHex(img)
     }
 
+    private func startAll(shuffle: Bool) {
+        if let ctx = page?.ctx { return music.playAll(ctx: ctx, shuffle: shuffle) }
+        held = nil
+        heldAll = shuffle
+        if fresh { playHeld() } else if !loading { Task { await load() } }
+    }
+
     private func hold(_ x: LaptopMusic.Item, _ how: LaptopMusic.PlayHow) {
+        heldAll = nil
         held = (x, how, 0)
         if fresh { playHeld() } else if !loading { Task { await load() } }
     }
 
     private func playHeld() {
+        if fresh, let shuffle = heldAll {
+            heldAll = nil
+            if let ctx = page?.ctx, page?.all == true { music.playAll(ctx: ctx, shuffle: shuffle) } else { music.failure = "재생할 수 없어요" }
+            return
+        }
         guard fresh, let h = held, let ctx = page?.ctx else { return }
         let same = items.filter { x in
             if let n = h.item.n { return x.n == n && MusicLocal.key(x.t) == MusicLocal.key(h.item.t) }
@@ -3963,9 +3979,9 @@ struct MusicPageView: View {
         MusicHeader(kind: h.k, title: localName ?? h.t, sub: web?.head?.s ?? localAuthor ?? h.s, meta: h.m, cover: cover, playable: p.all == true || p.ctx == nil,
                     badge: web?.head?.b, ink: deep,
                     add: { await music.addToLibrary(ctx: p.ctx ?? "") },
-                    play: { music.playAll(ctx: p.ctx ?? "", shuffle: false) },
-                    shuffle: { music.playAll(ctx: p.ctx ?? "", shuffle: true) })
-            .disabled(p.ctx == nil)
+                    opening: p.ctx == nil, waiting: heldAll,
+                    play: { startAll(shuffle: false) },
+                    shuffle: { startAll(shuffle: true) })
             .listRowBackground(Color.clear)
             .listRowSeparator(.hidden)
             .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
