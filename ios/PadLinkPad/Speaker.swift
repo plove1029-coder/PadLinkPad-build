@@ -625,7 +625,10 @@ struct SoundCard: View {
                 .disabled(speaker.cutting)
             }
             .cardRow(afterTitle: true)
-            if speaker.on { listenRow }
+            if speaker.on {
+                CardDivider()
+                listenRow
+            }
             CardDivider()
             ChoiceRow(symbol: "airplayaudio", title: "AirPlay", value: speaker.outName)
                 .overlay(RoutePicker(tint: .clear, active: .clear, onList: { $0 ? speaker.listOpened() : speaker.listClosed() })
@@ -653,7 +656,7 @@ struct SoundCard: View {
             Spacer(minLength: 8)
             InfoButton(name: "오디오 동기화") { showAdjust = true }
         }
-        .cardRow(afterTitle: true)
+        .cardRow()
         .sheet(isPresented: $showAdjust) { adjustSheet }
     }
 

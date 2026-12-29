@@ -136,7 +136,7 @@ enum MusicWeb {
             }
             if !secs.isEmpty, secs.count == durations.count, let comma = line.range(of: ", ") {
                 let m = Int((Double(secs.reduce(0, +)) / 60).rounded())
-                line = String(line[..<comma.lowerBound]) + ", " + (m >= 60 ? "\(m / 60)시간 \(m % 60)분" : "\(m)분")
+                line = (line.range(of: "^[0-9]+곡", options: .regularExpression)?.upperBound == comma.lowerBound ? "\(durations.count)곡" : String(line[..<comma.lowerBound])) + ", " + (m >= 60 ? "\(m / 60)시간 \(m % 60)분" : "\(m)분")
             }
             lines[i] = line
         }
@@ -296,6 +296,33 @@ struct TitleRow: View {
     }
 }
 
+private struct PopWhenAsked: UIViewRepresentable {
+    static let asked = Notification.Name("music.popToRoot")
+
+    final class Probe: UIView {
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            isUserInteractionEnabled = false
+            NotificationCenter.default.addObserver(self, selector: #selector(pop), name: PopWhenAsked.asked, object: nil)
+        }
+        required init?(coder: NSCoder) { fatalError() }
+
+        @objc private func pop() {
+            var r: UIResponder? = self
+            while let x = r {
+                if let nav = (x as? UIViewController)?.navigationController {
+                    if nav.view.window != nil { nav.popToRootViewController(animated: true) }
+                    return
+                }
+                r = x.next
+            }
+        }
+    }
+
+    func makeUIView(context: Context) -> Probe { Probe() }
+    func updateUIView(_ v: Probe, context: Context) {}
+}
+
 struct MusicStack<C: View>: View {
     var active = false
     @ViewBuilder let content: () -> C
@@ -307,6 +334,7 @@ struct MusicStack<C: View>: View {
         content().musicCloseButton()
             .background(NavigationLink(destination: Group { if let g = go { MusicWebPage(url: g.url, title: g.title, focus: g.song).id(g.id) } },
                                        isActive: $goOn) { EmptyView() }.hidden())
+            .background(PopWhenAsked().accessibilityHidden(true))
             .onAppear { take(music.goRequest) }
             .onChange(of: music.goRequest) { take($0) }
     }
@@ -437,8 +465,14 @@ private struct MusicTabsModern: View {
         }
     }
 
+    private var picking: Binding<MusicRoot.Pick> {
+        Binding(get: { pick }, set: { new in
+            if new == pick { NotificationCenter.default.post(name: PopWhenAsked.asked, object: nil) } else { pick = new }
+        })
+    }
+
     var body: some View {
-        TabView(selection: $pick) {
+        TabView(selection: picking) {
             Tab("홈", systemImage: "house.fill", value: MusicRoot.Pick.home) {
                 MusicStack(active: pick == .home) { MusicHomeTab() }
             }
@@ -681,6 +715,7 @@ private struct MusicAccessoryBar: View {
 
 struct MusicHomeTab: View {
     @ObservedObject private var music = LaptopMusic.shared
+    @ObservedObject private var past = MusicPast.shared
     @ObservedObject private var store = MusicWebStore.shared
     @Environment(\.horizontalSizeClass) private var size
     @State private var width: CGFloat = UIScreen.main.bounds.width
@@ -954,20 +989,25 @@ struct MusicGridCell: View {
     let sub: String
     var explicit = false
     let art: String?
+    @Environment(\.horizontalSizeClass) private var size
+    private var wide: Bool { size == .regular }
+    private var font: Font { wide ? .caption : .footnote }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             Color(.tertiarySystemFill)
                 .aspectRatio(1, contentMode: .fit)
-                .overlay { if let a = art, let url = URL(string: a) { CoverImage(url: url) } }
+                .overlay { if let a = art, let url = URL(string: a.replacingOccurrences(of: "/120x120", with: "/400x400")) { CoverImage(url: url) } }
                 .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .padding(.bottom, 6)
+                .padding(.bottom, wide ? 4.7 : 6)
                 .accessibilityHidden(true)
             HStack(spacing: 4) {
-                Text(title).font(.footnote).lineLimit(1)
+                Text(title).font(font).lineLimit(1)
                 if explicit { MusicRow.badge(10.3) }
             }
-            Text(sub).font(.footnote).foregroundColor(.secondary).lineLimit(1)
+            if !wide || !sub.isEmpty {
+                Text(sub).font(font).foregroundColor(.secondary).lineLimit(1)
+            }
         }
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)

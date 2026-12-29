@@ -42,6 +42,59 @@ final class MusicLocal: ObservableObject {
         readAt = modified
     }
 
+    struct SongPart: Hashable {
+        let who: String
+        let album: String
+    }
+    @Published private(set) var songs: [String: [SongPart]] = [:]
+    private var songsAt: Date?
+    private var songsLoading = false
+
+    @MainActor func loadSongs() async {
+        await load()
+        guard !songsLoading, MPMediaLibrary.authorizationStatus() == .authorized else { return }
+        let modified = MPMediaLibrary.default().lastModifiedDate
+        guard songsAt == nil || songsAt != modified else { return }
+        songsLoading = true
+        defer { songsLoading = false }
+        let found: [String: [SongPart]] = await Task.detached { () -> [String: [SongPart]] in
+            var out: [String: [SongPart]] = [:]
+            let all: [MPMediaItem] = MPMediaQuery.songs().items ?? []
+            for m in all {
+                guard let t = m.title, let who = m.artist, let album = m.albumTitle, !who.isEmpty, !album.isEmpty else { continue }
+                let part = SongPart(who: who, album: album)
+                let k = MusicLocal.key(t)
+                var same: [SongPart] = out[k] ?? []
+                if !same.contains(part) { same.append(part) }
+                out[k] = same
+            }
+            return out
+        }.value
+        songs = found
+        songsAt = modified
+    }
+
+    func songPart(_ x: LaptopMusic.Item) -> SongPart? {
+        guard let same = songs[Self.key(x.t)] else { return nil }
+        let line = Self.flat(x.s) + " "
+        var best: [SongPart] = []
+        var longest = 0
+        for p in same {
+            let head = Self.flat("\(p.who) \(p.album)") + " "
+            guard line.hasPrefix(head), head.count >= longest else { continue }
+            if head.count > longest { best = [] }
+            longest = head.count
+            best.append(p)
+        }
+        return best.count == 1 ? best[0] : nil
+    }
+
+    private static func flat(_ s: String) -> String {
+        key(s.replacingOccurrences(of: "[\u{a0}\u{202f}]", with: " ", options: .regularExpression)
+            .replacingOccurrences(of: " · ", with: " ")
+            .replacingOccurrences(of: " & ", with: ", "))
+    }
+
     func playlist(_ name: String) -> MPMediaPlaylist? {
         let k = Self.key(name)
         return playlists.first { Self.key($0.name ?? "") == k }

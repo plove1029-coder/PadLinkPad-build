@@ -15,7 +15,7 @@ struct FlowBackdrop: View {
             meshOrArt
             shade
         }
-        .onAppear { refresh(art) }
+        .onAppear { refresh(art, soft: false) }
         .onChange(of: art) { new in refresh(new) }
     }
 
@@ -34,10 +34,10 @@ struct FlowBackdrop: View {
         return LinearGradient(colors: [.black.opacity(mesh ? 0 : 0.1), .black.opacity(mesh ? 0.32 : 0.5)], startPoint: .top, endPoint: .bottom)
     }
 
-    private func refresh(_ art: UIImage?) {
+    private func refresh(_ art: UIImage?, soft: Bool = true) {
         guard #available(iOS 18, *), let art else { field = nil; return }
         let next = ArtField(art)
-        if reduceMotion { field = next } else { withAnimation(.easeInOut(duration: 1.2)) { field = next } }
+        if reduceMotion || !soft { field = next } else { withAnimation(.easeInOut(duration: 1.2)) { field = next } }
     }
 }
 
