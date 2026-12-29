@@ -3630,7 +3630,7 @@ struct MusicBrowser: View {
         func flat(_ s: String) -> String { s.lowercased().filter { !$0.isWhitespace } }
         let t = flat(typed)
         guard flat(first).hasPrefix(t), let items = page?.items, !items.isEmpty else { return false }
-        return !items.contains { flat($0.t).contains(t) || flat($0.s).contains(t) }
+        return !items.prefix(3).contains { flat($0.t).contains(t) || flat($0.s).contains(t) }
     }
 
     private func find(_ term: String) async -> LaptopMusic.Page? {
@@ -3761,6 +3761,7 @@ struct MusicPageView: View {
     @State private var localName: String?
     @State private var localAuthor: String?
     @State private var localShare: URL?
+    @State private var localNote: String?
     @State private var held: (item: LaptopMusic.Item, how: LaptopMusic.PlayHow, tries: Int)?
     @State private var heldAll: Bool?
     private var early: Bool { !fresh && page?.ctx == nil && !items.isEmpty }
@@ -3798,7 +3799,21 @@ struct MusicPageView: View {
     }
 
     private var footer: [String] {
-        page?.head?.k == "album" ? MusicWeb.footer(web?.head?.f, durations: end ? items.map { $0.d } : []) : []
+        switch page?.head?.k ?? "" {
+        case "album": return MusicWeb.footer(web?.head?.f, durations: end ? items.map { $0.d } : [])
+        case "playlist":
+            guard fresh, end, !items.isEmpty else { return [] }
+            let count = "\(items.count)곡"
+            return [MusicWeb.total(items.map { $0.d }).map { "\(count), \($0)" } ?? count]
+        default: return []
+        }
+    }
+
+    private var fullAlbum: String? {
+        guard page?.head?.k == "album", fresh, end, let u = webURL,
+              let list = web?.sections?.first(where: { $0.k == "list" }),
+              list.items.filter({ $0.k == "song" }).count > items.count else { return nil }
+        return u
     }
 
     private var nav: (g: String, t: String)? {
@@ -3926,6 +3941,16 @@ struct MusicPageView: View {
                     }
                     .onAppear { if !loading { Task { await more() } } }
                     .id("\(items.count) \(fresh)")
+                    .listRowBackground(deepTop.map { _ in Color.clear })
+                }
+            }
+            if let u = fullAlbum {
+                Section {
+                    NavigationLink(destination: MusicWebPage(url: u, title: page?.head?.t ?? title)) {
+                        Text("전체 앨범 보기").foregroundColor(.accentColor)
+                    }
+                    .modifier(MusicRowInsets())
+                    .listRowSeparator(.hidden)
                     .listRowBackground(deepTop.map { _ in Color.clear })
                 }
             }
@@ -4226,6 +4251,7 @@ struct MusicPageView: View {
         guard let p = MusicLocal.shared.playlist(page?.head?.t ?? title) else { return }
         localName = p.name
         localAuthor = p.authorDisplayName.flatMap { $0.isEmpty ? nil : $0 }
+        localNote = p.descriptionText?.components(separatedBy: .newlines).first { !$0.isEmpty }
         if let g = p.cloudGlobalID, !g.isEmpty { localShare = URL(string: "https://music.apple.com/kr/playlist/\(g)") }
         let done = await MusicLocal.enrich(items, with: p)
         var byID: [Int: LaptopMusic.Item] = [:]
@@ -4258,7 +4284,8 @@ struct MusicPageView: View {
     }
 
     private func headMeta(_ h: LaptopMusic.Head) -> String {
-        h.m.isEmpty && h.k == "album" ? web?.head?.m ?? "" : h.m
+        guard h.m.isEmpty, h.k == "album" || h.k == "playlist" else { return h.m }
+        return (h.k == "playlist" ? localNote : nil) ?? web?.head?.m ?? ""
     }
     private var smallCover: URL? {
         guard case .open(_, let x) = source, let a = x.a else { return nil }
@@ -4297,7 +4324,9 @@ struct SyncedLyrics: View {
     private func time(at d: Date) -> Double { music.position(at: d) - (music.now?.lag ?? 0) }
     private func line(at d: Date) -> Int {
         let t = time(at: d)
-        let sung = times.lastIndex(where: { $0 <= t + Self.lead }) ?? -1
+        var sung = times.lastIndex(where: { $0 <= t + Self.lead }) ?? -1
+        if sung > 0, times[sung] > t, words.indices.contains(sung - 1),
+           let last = words[sung - 1].last, last.count >= 4, t < last[1] { sung -= 1 }
         guard let k = tapped, times.indices.contains(k), sung < k, t >= times[k] - 2 else { return sung }
         return k
     }

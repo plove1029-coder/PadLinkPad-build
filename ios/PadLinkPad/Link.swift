@@ -433,6 +433,10 @@ final class Link: NSObject, ObservableObject {
             event("\(me) 클립보드: 다른 기기에서 온 것이라 안 읽음")
             return
         }
+        if types.contains(Self.ownMark) {
+            event("\(me) 클립보드: PadLink가 넣은 사진이라 안 읽음(\(was) → \(lastChange))")
+            return
+        }
         event("\(me) 클립보드 바뀜(\(was) → \(lastChange)): \(types.prefix(6).joined(separator: " "))")
         if mediaSending { recheckAfterMedia = true; event("\(me) 클립보드 바뀜 — 사진·영상 보내는 중이라 다 보낸 뒤 다시 봄"); return }
         if let m = pasteboardMedia() { sendPasteboardMedia(m); return }
@@ -449,6 +453,16 @@ final class Link: NSObject, ObservableObject {
         activity("텍스트를 보냈어요 (\(s.count)자)", text: true)
     }
 
+
+    private static let ownMark = "com.padlink.own-image"
+
+    static func ownImage(_ d: Data, type: String = "public.png") -> [String: Any] {
+        [type: d, ownMark: Data([1])]
+    }
+
+    static func laptopOpens(_ d: Data) -> Bool {
+        d.starts(with: [0x89, 0x50, 0x4E, 0x47]) || d.starts(with: [0xFF, 0xD8])
+    }
 
     private func pasteboardImageData() -> Data? {
         let pb = UIPasteboard.general
@@ -571,8 +585,7 @@ final class Link: NSObject, ObservableObject {
     }
 
     private func sendScreenshot(_ d: Data) {
-        let png = d.starts(with: [0x89, 0x50, 0x4E, 0x47]), jpeg = d.starts(with: [0xFF, 0xD8])
-        guard png || jpeg else { return }
+        guard Self.laptopOpens(d) else { return }
         lastChange = UIPasteboard.general.changeCount
         guard connected else { unsentImage = (d, Date()); event("연결이 끊겨 스크린샷은 다시 붙으면 보냄"); return }
         sendImage(d)
@@ -636,12 +649,13 @@ final class Link: NSObject, ObservableObject {
                 let d = try await LanClient.shared.fetch("GET \(id)")
                 await MainActor.run {
                     let seen = self.lastChange, before = UIPasteboard.general.changeCount
-                    UIPasteboard.general.setItems([["public.png": d]], options: [.localOnly: true])
+                    let item = Self.ownImage(d)
+                    UIPasteboard.general.setItems([item], options: [.localOnly: true])
                     self.lastChange = UIPasteboard.general.changeCount
                     self.lastImage = (d, Date())
                     if self.pendingImage == id { self.pendingImage = nil }
                     let kb = "\(d.count / 1024)KB"
-                    self.settle(Late(item: ["public.png": d], name: "사진", size: kb,
+                    self.settle(Late(item: item, name: "사진", size: kb,
                                      done: "사진을 받았어요. 바로 붙여넣을 수 있어요 (\(kb))", failed: "사진을 받지 못했어요",
                                      isText: false, front: self.frontChange, at: Date()), seen: seen, before: before)
                 }
@@ -964,7 +978,7 @@ final class Link: NSObject, ObservableObject {
         let sec = max(0.1, Date().timeIntervalSince(x.started))
         let speed = "\(x.size / 1024)KB, \(Int(sec))초"
         if x.kind == "img" {
-            UIPasteboard.general.setItems([[x.fmt == "jpeg" ? "public.jpeg" : "public.png": x.data]], options: [.localOnly: true])
+            UIPasteboard.general.setItems([Self.ownImage(x.data, type: x.fmt == "jpeg" ? "public.jpeg" : "public.png")], options: [.localOnly: true])
             lastChange = UIPasteboard.general.changeCount
             if let id = askedImage, pendingImage == id { pendingImage = nil }
             askedImage = nil
