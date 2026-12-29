@@ -3623,9 +3623,48 @@ struct MusicPageView: View {
         guard width > 0 else { return 5 }
         return max(1, Int((width - 2 * MusicRowInsets.lead(true) + gridGap) / (170 + gridGap)))
     }
-    private var gridRows: [[LaptopMusic.Item]] {
+    private struct GridRow: Identifiable {
+        let id: Int
+        let cells: [LaptopMusic.Item]
+        let blanks: Int
+        let first: Bool
+        let last: Bool
+    }
+    private var gridRows: [GridRow] {
         let n = gridCount
-        return stride(from: 0, to: items.count, by: n).map { Array(items[$0..<min($0 + n, items.count)]) }
+        var rows: [GridRow] = []
+        var at = 0
+        while at < items.count {
+            let next = min(at + n, items.count)
+            rows.append(GridRow(id: items[at].i, cells: Array(items[at..<next]), blanks: n - (next - at), first: at == 0, last: next == items.count))
+            at = next
+        }
+        return rows
+    }
+
+    private func gridInsets(_ row: GridRow) -> EdgeInsets {
+        let side: CGFloat = MusicRowInsets.lead(wide)
+        let half: CGFloat = wide ? 9 : 10
+        let top: CGFloat = row.first ? 8 : half
+        let bottom: CGFloat = row.last ? 8 : half
+        return EdgeInsets(top: top, leading: side, bottom: bottom, trailing: side)
+    }
+
+    private func gridLine(_ row: GridRow) -> some View {
+        HStack(alignment: .top, spacing: gridGap) {
+            ForEach(row.cells) { it in
+                Button { gridTarget = it; gridGo = true } label: {
+                    MusicGridCell(title: it.t, sub: gridSub(it), explicit: it.e == true, art: it.a)
+                }
+                .buttonStyle(.plain)
+                .frame(minWidth: 0, maxWidth: .infinity)
+            }
+            ForEach(0..<row.blanks, id: \.self) { _ in
+                Color.clear.frame(minWidth: 0, maxWidth: .infinity).frame(height: 1).accessibilityHidden(true)
+            }
+        }
+        .listRowSeparator(.hidden)
+        .listRowInsets(gridInsets(row))
     }
 
     private func gridSub(_ x: LaptopMusic.Item) -> String {
@@ -3664,24 +3703,7 @@ struct MusicPageView: View {
                     }
                 }
                 if gridMode {
-                    let rows = gridRows
-                    ForEach(rows, id: \.[0].i) { row in
-                        HStack(alignment: .top, spacing: gridGap) {
-                            ForEach(row) { it in
-                                Button { gridTarget = it; gridGo = true } label: {
-                                    MusicGridCell(title: it.t, sub: gridSub(it), explicit: it.e == true, art: it.a)
-                                }
-                                .buttonStyle(.plain)
-                                .frame(minWidth: 0, maxWidth: .infinity)
-                            }
-                            ForEach(row.count..<max(row.count, gridCount), id: \.self) { _ in
-                                Color.clear.frame(minWidth: 0, maxWidth: .infinity).frame(height: 1).accessibilityHidden(true)
-                            }
-                        }
-                        .listRowSeparator(.hidden)
-                        .listRowInsets(EdgeInsets(top: row[0].i == rows.first?[0].i ? 8 : wide ? 9 : 10, leading: MusicRowInsets.lead(wide),
-                                                  bottom: row[0].i == rows.last?[0].i ? 8 : wide ? 9 : 10, trailing: MusicRowInsets.lead(wide)))
-                    }
+                    ForEach(gridRows) { row in gridLine(row) }
                 } else {
                     MusicItems(ctx: page?.ctx ?? "", items: shownItems, numbered: page?.head?.k == "album",
                                rowBackground: deepTop.map { _ in Color.clear }, hideLastLine: !footer.isEmpty && end, padList: padList,
