@@ -340,6 +340,10 @@ struct TitleRow: View {
 private struct PopWhenAsked: UIViewRepresentable {
     static let asked = Notification.Name("music.popToRoot")
 
+    static func again(type: Bool) {
+        NotificationCenter.default.post(name: asked, object: nil, userInfo: ["type": type])
+    }
+
     final class Probe: UIView {
         override init(frame: CGRect) {
             super.init(frame: frame)
@@ -348,15 +352,40 @@ private struct PopWhenAsked: UIViewRepresentable {
         }
         required init?(coder: NSCoder) { fatalError() }
 
-        @objc private func pop() {
+        @objc private func pop(_ note: Notification) {
             var r: UIResponder? = self
             while let x = r {
                 if let nav = (x as? UIViewController)?.navigationController {
-                    if nav.view.window != nil { nav.popToRootViewController(animated: true) }
+                    guard nav.view.window != nil else { return }
+                    if nav.viewControllers.count > 1 {
+                        nav.popToRootViewController(animated: true)
+                    } else if nav.transitionCoordinator == nil {
+                        let away = toTop(nav)
+                        guard note.userInfo?["type"] as? Bool == true else { return }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + (away ? 0.4 : 0)) {
+                            NotificationCenter.default.post(name: MusicBrowser.typeAsked, object: nil)
+                        }
+                    }
                     return
                 }
                 r = x.next
             }
+        }
+
+        private func toTop(_ nav: UINavigationController) -> Bool {
+            guard let page = nav.topViewController?.view else { return false }
+            var line: [UIView] = [page]
+            while !line.isEmpty {
+                let v = line.removeFirst()
+                if let s = v as? UIScrollView, s.bounds.height > page.bounds.height / 2 {
+                    let top = -s.adjustedContentInset.top
+                    guard s.contentOffset.y > top + 1 else { return false }
+                    s.setContentOffset(CGPoint(x: s.contentOffset.x, y: top), animated: !UIAccessibility.isReduceMotionEnabled)
+                    return true
+                }
+                line += v.subviews
+            }
+            return false
         }
     }
 
@@ -438,7 +467,9 @@ struct MusicRoot: View {
     }
 
     private var legacy: some View {
-        TabView(selection: $pick) {
+        TabView(selection: Binding(get: { pick }, set: { new in
+            if new == pick { PopWhenAsked.again(type: PadLinkPadApp.isPhone && new == .search) } else { pick = new }
+        })) {
             MusicStack(active: pick == .home) { MusicHomeTab() }
                 .tabItem { Label("홈", systemImage: "house.fill") }.tag(Pick.home)
             MusicStack(active: pick == .new) { MusicWebPage(url: "/kr/new", title: "새로운 음악", root: true) }
@@ -633,7 +664,7 @@ private struct MusicTabsModern: View {
 
     private var picking: Binding<MusicRoot.Pick> {
         Binding(get: { pick }, set: { new in
-            if new == pick { NotificationCenter.default.post(name: PopWhenAsked.asked, object: nil) } else { pick = new }
+            if new == pick { PopWhenAsked.again(type: !wide && new == .search) } else { pick = new }
         })
     }
 
@@ -740,7 +771,7 @@ private struct MusicTabsModern: View {
             }
             .ignoresSafeArea()
         }
-        .task { if wide { await MusicLocal.shared.load() } }
+        .task(id: wide) { if wide { await MusicLocal.shared.load() } }
         .modifier(MusicAccessoryMod(open: open))
     }
 }
@@ -776,7 +807,7 @@ private struct MusicAccessoryBar: View {
     private var playing: Bool { music.shownPlays }
 
     var body: some View {
-        if size == .regular && placement != .inline { pad.frame(height: 58).frame(maxWidth: 690) } else { phone }
+        if size == .regular && placement != .inline { pad.frame(height: 64).frame(maxWidth: 690) } else { phone }
     }
 
     private func idleRow(art: CGFloat) -> some View {
@@ -792,19 +823,19 @@ private struct MusicAccessoryBar: View {
 
     private var idleText: String { music.trouble.isEmpty ? "재생 중이 아님" : music.trouble }
 
-    private func swipe<Title: View, Artist: View>(@ViewBuilder title: @escaping (SongName) -> Title,
+    private func swipe<Title: View, Artist: View>(spacing: CGFloat = 1, @ViewBuilder title: @escaping (SongName) -> Title,
                                                   @ViewBuilder artist: @escaping (String) -> Artist) -> some View {
-        TitleSwipe(now: SongName(title: music.shownTitle, artist: music.shownArtist),
+        TitleSwipe(now: SongName(title: music.shownTitle, artist: music.shownArtist), spacing: spacing,
                    beside: { music.neighbor($0) }, skip: { music.key($0 ? "next" : "prev") },
                    title: title,
                    artist: { artist(music.trouble.isEmpty ? $0.artist : music.trouble) },
                    over: { EmptyView() })
     }
 
-    private func key(_ symbol: String, _ label: String, size: Font = .body, on: Bool = false, action: @escaping () -> Void) -> some View {
+    private func key(_ symbol: String, _ label: String, size: CGFloat, width: CGFloat = 40, on: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: symbol).font(size).foregroundStyle(on ? Color.accentColor : Color.primary)
-                .frame(width: 40, height: 40).contentShape(Rectangle())
+            Image(systemName: symbol).font(.system(size: size)).foregroundStyle(on ? Color.accentColor : Color.primary)
+                .frame(width: width, height: 44).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
@@ -812,14 +843,14 @@ private struct MusicAccessoryBar: View {
 
     private var pad: some View {
         HStack(spacing: 4) {
-            key("shuffle", "임의 재생", on: music.shuffle) { music.toggleShuffle() }
-            key("backward.fill", "이전 곡", size: .title3) { music.key("prev") }
-            key(playing ? "pause.fill" : "play.fill", playing ? "일시정지" : "재생", size: .title2) { music.key("toggle") }
-            key("forward.fill", "다음 곡", size: .title3) { music.key("next") }
-            key(music.repeatMode == "one" ? "repeat.1" : "repeat", "반복", on: music.repeatMode != "off") { music.cycleRepeat() }
+            key("shuffle", "임의 재생", size: 15, on: music.shuffle) { music.toggleShuffle() }
+            key("backward.fill", "이전 곡", size: 21) { music.key("prev") }
+            key(playing ? "pause.fill" : "play.fill", playing ? "일시정지" : "재생", size: 34) { music.key("toggle") }
+            key("forward.fill", "다음 곡", size: 21) { music.key("next") }
+            key(music.repeatMode == "one" ? "repeat.1" : "repeat", "반복", size: 15, on: music.repeatMode != "off") { music.cycleRepeat() }
             Group {
                 if hasTrack {
-                    HStack(spacing: 10) {
+                    HStack(spacing: 8.5) {
                         ZStack {
                             Color.secondary.opacity(0.15)
                             if let img = music.shownArt { Image(uiImage: img).resizable().scaledToFill() }
@@ -827,14 +858,14 @@ private struct MusicAccessoryBar: View {
                         .frame(width: 46, height: 46)
                         .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                         .accessibilityHidden(true)
-                        VStack(alignment: .leading, spacing: 1) {
+                        VStack(alignment: .leading, spacing: 0) {
                             if music.blankLoading {
                                 Text("로드 중…").font(.subheadline).lineLimit(1)
                             } else {
-                                swipe { song in
+                                swipe(spacing: 0) { song in
                                     MarqueeText(text: song.title, font: .subheadline).id(song.title)
                                 } artist: { sub in
-                                    Text(sub).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+                                    Text(sub).font(.subheadline).foregroundStyle(.primary).lineLimit(1)
                                 }
                             }
                         }
@@ -851,13 +882,14 @@ private struct MusicAccessoryBar: View {
                     idleRow(art: 46)
                 }
             }
-            .padding(.leading, 12)
+            .padding(.leading, 5)
             .frame(maxWidth: .infinity)
-            key("ellipsis", "더 보기") { open(nil) }
-            key("quote.bubble", "가사") { open("lyrics") }
-            key("list.bullet", "재생 대기") { open("queue") }
+            key("ellipsis", "더 보기", size: 20, width: 44) { open(nil) }
+            key("quote.bubble", "가사", size: 20, width: 44) { open("lyrics") }
+            key("list.bullet", "재생 대기", size: 20, width: 44) { open("queue") }
         }
-        .padding(.horizontal, 10)
+        .padding(.leading, 13)
+        .padding(.trailing, 19)
     }
 
     private var inline: Bool { placement == .inline }
@@ -1569,9 +1601,10 @@ struct MusicShelf: View {
                 HStack(spacing: wide ? 12 : 12.7) {
                     MusicWebArt(item: it, w: art, h: art)
                         .frame(width: art, height: art)
+                        .overlay { if artist { CoverNow(item: it) } }
                         .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
                         .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 1) {
+                    VStack(alignment: .leading, spacing: artist && wide ? 0 : 1) {
                         HStack(spacing: 4) {
                             Text(it.title).font(.callout).lineLimit(1)
                             if it.e == true { MusicRow.explicitBadge }
@@ -2242,18 +2275,27 @@ private struct ArtistPlay: View {
     let play: () -> Void
     @ObservedObject private var music = LaptopMusic.shared
     @State private var starting = false
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         Button {
             play()
             starting = true
         } label: {
-            Image(systemName: "play.fill").font(.system(size: size * 0.4))
-                .offset(x: size * 0.03)
-                .modifier(WaitingMark(on: starting, color: ink))
-                .foregroundColor(ink)
-                .frame(width: size, height: size)
-                .background(fill, in: Circle())
+            ZStack {
+                Circle().fill(fill)
+                if starting {
+                    ProgressView().tint(ink)
+                } else {
+                    Image(systemName: "play.fill").font(.system(size: size * 0.494))
+                        .offset(x: size * 0.026)
+                        .foregroundColor(ink)
+                        .blendMode(scheme == .dark ? .destinationOut : .normal)
+                }
+            }
+            .frame(width: size, height: size)
+            .compositingGroup()
+            .contentShape(Circle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel("재생")
@@ -2350,12 +2392,12 @@ struct MusicHeader: View {
                 HStack(spacing: 24) {
                     if about != nil {
                         tell(side)
-                    } else if phone {
+                    } else {
                         Image(systemName: "info").font(.system(size: 18, weight: .semibold)).foregroundColor(.primary.opacity(0.3))
                             .frame(width: side, height: side)
                             .modifier(RoundBack(on: ink != nil))
                             .accessibilityHidden(true)
-                    } else { Color.clear.frame(width: side, height: side).accessibilityHidden(true) }
+                    }
                     if playable {
                         ArtistPlay(size: wide ? 72 : 64, fill: playFill, ink: playInk, play: play)
                         Color.clear.frame(width: side, height: side).accessibilityHidden(true)
@@ -2568,8 +2610,10 @@ struct RoundBack: ViewModifier {
 
 struct NowBars: View {
     var moving: Bool
+    var dots = false
     @Environment(\.accessibilityReduceMotion) private var still
     private static let rest: [CGFloat] = [8.7, 4, 6, 6, 4.7]
+    private static let flat: [CGFloat] = [2, 2, 2, 2, 2]
     private static let speed: [Double] = [7.1, 9.3, 6.2, 8.4, 10.6]
 
     private static func heights(_ t: Double) -> [CGFloat] {
@@ -2596,7 +2640,25 @@ struct NowBars: View {
                 bars(Self.heights(tl.date.timeIntervalSinceReferenceDate))
             }
         } else {
-            bars(Self.rest)
+            bars(dots && !moving ? Self.flat : Self.rest)
+        }
+    }
+}
+
+private struct CoverNow: View {
+    let item: MusicWeb.Item
+    @ObservedObject private var mark = NowMark.shared
+
+    private var on: Bool {
+        !mark.title.isEmpty && item.title == mark.title && (mark.album.isEmpty || item.sub.hasPrefix(mark.album))
+    }
+
+    var body: some View {
+        if on {
+            ZStack {
+                Color.black.opacity(0.2)
+                NowBars(moving: mark.plays, dots: true).environment(\.colorScheme, .dark)
+            }
         }
     }
 }

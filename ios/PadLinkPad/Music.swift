@@ -1273,11 +1273,14 @@ struct MusicPlayer: View {
     @State private var touchLowerHidden = false
     @Namespace private var artNS
 
+    private var lyricsFlow: Bool { !music.lyricsTimes.isEmpty }
+    private var lyricsStill: Bool { !music.lyrics.isEmpty && !lyricsFlow }
+
     private func scheduleHide() {
         hideToken += 1
         let k = hideToken
         DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
-            guard k == hideToken, lyricsOn, scrub == nil, shownPlaying, hideAllowed, !UIAccessibility.isVoiceOverRunning else { return }
+            guard k == hideToken, lyricsOn, lyricsFlow, scrub == nil, shownPlaying, hideAllowed, !UIAccessibility.isVoiceOverRunning else { return }
             withAnimation(.easeInOut(duration: 0.45)) { controlsHidden = true }
         }
     }
@@ -1384,6 +1387,8 @@ struct MusicPlayer: View {
         .onChange(of: lyricsOn) { on in
             if on { scheduleHide() } else { hideToken += 1; controlsHidden = false }
         }
+        .onChange(of: lyricsStill) { if $0 { revealControls(schedule: false) } }
+        .onChange(of: lyricsFlow) { if $0, lyricsOn, !controlsHidden { scheduleHide() } }
         .onChange(of: music.now?.title) { _ in
             scrub = nil
             music.forgetNoLyrics()
@@ -2820,14 +2825,33 @@ struct MusicRow: View {
 
     static var explicitBadge: some View { badge(11.3) }
 
-    static func badge(_ d: CGFloat) -> some View {
-        Text("19")
-            .font(.system(size: d * 0.58, weight: .bold))
-            .foregroundStyle(Color(.systemBackground))
-            .frame(width: d, height: d)
-            .background(Circle().fill(Color.secondary))
-            .fixedSize()
-            .accessibilityLabel("청소년 이용불가")
+    static func badge(_ d: CGFloat) -> some View { ExplicitMark(d: d) }
+}
+
+private struct ExplicitMark: View {
+    let d: CGFloat
+    @Environment(\.musicArtistBase) private var paint
+
+    private var digits: some View {
+        Text("19").font(.system(size: d * 0.58, weight: .bold)).frame(width: d, height: d)
+    }
+
+    var body: some View {
+        Group {
+            if paint != nil {
+                ZStack {
+                    Circle().fill(Color.white)
+                    digits.blendMode(.destinationOut)
+                }
+                .frame(width: d, height: d)
+                .compositingGroup()
+            } else {
+                digits.foregroundStyle(Color(.systemBackground)).background(Circle().fill(Color.secondary))
+            }
+        }
+        .fixedSize()
+        .accessibilityElement()
+        .accessibilityLabel("청소년 이용불가")
     }
 }
 
@@ -3246,6 +3270,7 @@ struct MusicBrowser: View {
     private var wide: Bool { sizeClass == .regular }
     @State private var tab: String?
     @FocusState private var focused: Bool
+    static let typeAsked = Notification.Name("music.search.type")
     @StateObject private var voice = VoiceSearch()
     @State private var spoken = ""
 
@@ -3574,6 +3599,7 @@ struct MusicBrowser: View {
         .navigationTitle(wide ? "" : "검색")
         .musicTabTitle(!wide, title: "검색")
         .modifier(VoiceHook(voice: voice, hear: { spoken = $0; query = $0 }, done: { pick($0) }))
+        .onReceive(NotificationCenter.default.publisher(for: Self.typeAsked)) { _ in if voice.phase == .off { focused = true } }
         .onChange(of: query) { q in
             if q != spoken { voice.stop() }
             guard q.isEmpty else { return suggest(q) }

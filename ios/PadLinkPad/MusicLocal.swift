@@ -26,7 +26,7 @@ final class MusicLocal: ObservableObject {
                 c.resume(returning: MPMediaLibrary.authorizationStatus())
             }
         }
-        guard status == .authorized else { return }
+        guard status == .authorized else { event("기기 보관함: 권한 없음(\(status.rawValue))"); return }
         let modified = MPMediaLibrary.default().lastModifiedDate
         let found: [MPMediaPlaylist] = await Task.detached {
             (MPMediaQuery.playlists().collections as? [MPMediaPlaylist]) ?? []
@@ -45,6 +45,7 @@ final class MusicLocal: ObservableObject {
         ranks = order
         playlists = found
         me = name
+        event("기기 보관함: 플레이리스트 \(found.count)개, 만든 이 이름 \(name == nil ? "없음" : "있음")")
         readAt = modified
     }
 
