@@ -483,7 +483,8 @@ private struct BarPlaceReader: View {
     private static func paint(_ bar: UITabBarController, _ names: [String: String]) async {
         guard !names.isEmpty else { return }
         let start = Date()
-        var count = 0, last = 0
+        var count = 0, last = 0, cutUntil = 0
+        var chain = ""
         while Date().timeIntervalSince(start) < 1.5, !Task.isCancelled {
             for l in labels(bar.view.window) {
                 guard let text = l.text else { continue }
@@ -492,15 +493,43 @@ private struct BarPlaceReader: View {
                 guard let to = names[group], to != text else { continue }
                 painted.setObject([group, to] as NSArray, forKey: l)
                 l.text = to
-                l.invalidateIntrinsicContentSize()
-                var up: UIView? = l.superview
-                for _ in 0..<4 { up?.setNeedsLayout(); up = up?.superview }
+                widen(l)
                 count += 1
                 last = Int(Date().timeIntervalSince(start) * 1000)
             }
+            let cut = labels(bar.view.window).filter { l in
+                (painted.object(forKey: l) as? [String])?.last == l.text && l.intrinsicContentSize.width > l.bounds.width + 1
+            }
+            if !cut.isEmpty {
+                cutUntil = Int(Date().timeIntervalSince(start) * 1000)
+                cut.forEach { widen($0) }
+                if chain.isEmpty, let l = cut.first { chain = parents(l) }
+            }
             try? await Task.sleep(nanoseconds: 16_000_000)
         }
-        event("음악 막대: 글자 \(count)번 바꿈, 마지막 \(last)ms")
+        event("음악 막대: 글자 \(count)번 바꿈, 마지막 \(last)ms" + (cutUntil > 0 ? ", \(cutUntil)ms까지 잘림(\(chain))" : ""))
+    }
+
+    private static func widen(_ l: UILabel) {
+        l.invalidateIntrinsicContentSize()
+        var up: UIView? = l.superview
+        for _ in 0..<12 {
+            guard let v = up, !(v is UIWindow) else { return }
+            v.invalidateIntrinsicContentSize()
+            v.setNeedsLayout()
+            if let list = v as? UICollectionView { list.collectionViewLayout.invalidateLayout() }
+            up = v.superview
+        }
+    }
+
+    private static func parents(_ l: UILabel) -> String {
+        var names: [String] = []
+        var up: UIView? = l.superview
+        while let v = up, names.count < 7 {
+            names.append("\(type(of: v)) \(Int(v.bounds.width))")
+            up = v.superview
+        }
+        return "글 \(Int(l.intrinsicContentSize.width))/\(Int(l.bounds.width)) < " + names.joined(separator: " < ")
     }
 
     private static let painted = NSMapTable<UILabel, NSArray>.weakToStrongObjects()

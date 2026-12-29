@@ -3617,9 +3617,15 @@ struct MusicPageView: View {
         }
     }
 
-    private var gridColumns: [GridItem] {
-        wide ? [GridItem(.adaptive(minimum: 170), spacing: 18, alignment: .top)]
-            : [GridItem(.flexible(), spacing: 16), GridItem(.flexible(), spacing: 16)]
+    private var gridGap: CGFloat { wide ? 18 : 16 }
+    private var gridCount: Int {
+        guard wide else { return 2 }
+        guard width > 0 else { return 5 }
+        return max(1, Int((width - 2 * MusicRowInsets.lead(true) + gridGap) / (170 + gridGap)))
+    }
+    private var gridRows: [[LaptopMusic.Item]] {
+        let n = gridCount
+        return stride(from: 0, to: items.count, by: n).map { Array(items[$0..<min($0 + n, items.count)]) }
     }
 
     private func gridSub(_ x: LaptopMusic.Item) -> String {
@@ -3658,17 +3664,24 @@ struct MusicPageView: View {
                     }
                 }
                 if gridMode {
-                    LazyVGrid(columns: gridColumns, spacing: wide ? 18 : 20) {
-                        ForEach(items) { it in
-                            Button { gridTarget = it; gridGo = true } label: {
-                                MusicGridCell(title: it.t, sub: gridSub(it), explicit: it.e == true, art: it.a)
+                    let rows = gridRows
+                    ForEach(rows, id: \.[0].i) { row in
+                        HStack(alignment: .top, spacing: gridGap) {
+                            ForEach(row) { it in
+                                Button { gridTarget = it; gridGo = true } label: {
+                                    MusicGridCell(title: it.t, sub: gridSub(it), explicit: it.e == true, art: it.a)
+                                }
+                                .buttonStyle(.plain)
+                                .frame(minWidth: 0, maxWidth: .infinity)
                             }
-                            .buttonStyle(.plain)
+                            ForEach(row.count..<max(row.count, gridCount), id: \.self) { _ in
+                                Color.clear.frame(minWidth: 0, maxWidth: .infinity).frame(height: 1).accessibilityHidden(true)
+                            }
                         }
+                        .listRowSeparator(.hidden)
+                        .listRowInsets(EdgeInsets(top: row[0].i == rows.first?[0].i ? 8 : wide ? 9 : 10, leading: MusicRowInsets.lead(wide),
+                                                  bottom: row[0].i == rows.last?[0].i ? 8 : wide ? 9 : 10, trailing: MusicRowInsets.lead(wide)))
                     }
-                    .listRowSeparator(.hidden)
-                    .listRowInsets(EdgeInsets(top: 8, leading: MusicRowInsets.lead(wide), bottom: 8, trailing: MusicRowInsets.lead(wide)))
-                    .background(NavigationLink(destination: gridDestination, isActive: $gridGo) { EmptyView() }.hidden())
                 } else {
                     MusicItems(ctx: page?.ctx ?? "", items: shownItems, numbered: page?.head?.k == "album",
                                rowBackground: deepTop.map { _ in Color.clear }, hideLastLine: !footer.isEmpty && end, padList: padList,
@@ -3717,6 +3730,7 @@ struct MusicPageView: View {
             }
         }
         .listStyle(.plain)
+        .background(NavigationLink(destination: gridDestination, isActive: $gridGo) { EmptyView() }.hidden())
         .hideListBackground(deepTop != nil)
         .background((deepTop ?? Color.clear).ignoresSafeArea().modifier(SidebarExtend(on: padList)))
         .background((deepTop ?? Color.clear).ignoresSafeArea())
