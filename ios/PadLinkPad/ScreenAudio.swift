@@ -90,7 +90,17 @@ final class ScreenAudio {
 
     func push(_ b: ArraySlice<UInt8>) { q.async { self.pushPCM(b) } }
     func pushOpus(_ b: ArraySlice<UInt8>) { q.async { self.pushOpusNow(b) } }
-    func stop() { q.sync { self.playRate = 0; self.stopNow() } }
+    func stop() {
+        let done = DispatchSemaphore(value: 0)
+        q.async {
+            self.playRate = 0
+            self.stopNow()
+            done.signal()
+        }
+        guard done.wait(timeout: .now() + 1) == .timedOut else { return }
+        lock.lock(); let at = step; lock.unlock()
+        event("소리 줄 막힘: 멈추기를 1초 기다리다 넘어감, 하던 일 「\(at)」")
+    }
     func setMuted(_ m: Bool) { q.async { self.muted = m; self.applyVolume() } }
     private var muted = false
     private var outVolume: Float = 1
@@ -121,7 +131,7 @@ final class ScreenAudio {
             Self.sessionMix = mix
             guard self.format != nil else { return }
             let t = CACurrentMediaTime()
-            try? Self.applySession()
+            try? self.doing("섞기 바꾸기") { try Self.applySession() }
             event("소리 섞기 \(mix ? "켬" : "끔"): \(Int((CACurrentMediaTime() - t) * 1000))ms")
         }
     }
@@ -142,7 +152,7 @@ final class ScreenAudio {
     private func setResting(_ r: Bool) {
         guard resting != r else { return }
         resting = r
-        try? AVAudioSession.sharedInstance().setPreferredIOBufferDuration(r ? 0.04 : 0.005)
+        try? doing("출력 묶음 바꾸기") { try AVAudioSession.sharedInstance().setPreferredIOBufferDuration(r ? 0.04 : 0.005) }
         event("스피커로 쓰기: \(r ? "조용해서 쉼" : "다시 소리"), 출력 묶음 \(Int(AVAudioSession.sharedInstance().ioBufferDuration * 1000))ms")
     }
 
@@ -350,7 +360,38 @@ final class ScreenAudio {
     struct Info { var queued: Double; var drops: Int; var fills: Int; var output: String; var latency: Double; var rawLatency = 0.0; var codec: String; var rate: Double; var delay: Double; var hearing = true; var age50 = 0.0; var age95 = 0.0; var ageMax = 0.0; var gapMax = 0.0; var dry = 0.0 }
     private var codec = "PCM"
 
-    func info() -> Info? { q.sync { infoNow() } }
+    func info() -> Info? {
+        let now = CACurrentMediaTime()
+        lock.lock()
+        let last = lastInfo, asked = askedAt, told = stuckTold, at = step
+        if asked == 0 { askedAt = now } else if now - asked > 4 { stuckTold = true }
+        lock.unlock()
+        guard asked == 0 else {
+            guard now - asked > 4 else { return last }
+            if !told { event("소리 줄 막힘: \(Int(now - asked))초째, 하던 일 「\(at)」") }
+            return nil
+        }
+        q.async {
+            let i = self.infoNow()
+            self.lock.lock()
+            let stuck = self.stuckTold
+            self.lastInfo = i
+            self.askedAt = 0
+            self.stuckTold = false
+            self.lock.unlock()
+            if stuck { event("소리 줄 풀림: \(Int(CACurrentMediaTime() - now))초 만에") }
+        }
+        return last
+    }
+    private var lastInfo: Info?
+    private var askedAt = 0.0
+    private var stuckTold = false
+    private var step = ""
+    private func doing<T>(_ name: String, _ work: () throws -> T) rethrows -> T {
+        lock.lock(); step = name; lock.unlock()
+        defer { lock.lock(); step = ""; lock.unlock() }
+        return try work()
+    }
     private func infoNow() -> Info? {
         let s = AVAudioSession.sharedInstance()
         let out = s.currentRoute.outputs.first?.portName ?? "?"
@@ -378,7 +419,9 @@ final class ScreenAudio {
 
     private func setup(_ rate: Double) {
         playRate = rate
-        stopNow()
+        doing("엔진 멈추기") { stopNow() }
+        lock.lock(); step = "엔진 켜기"; lock.unlock()
+        defer { lock.lock(); step = ""; lock.unlock() }
         guard let f = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 2) else { return }
         do {
             Self.sessionMix = mixWithOthers
@@ -402,7 +445,7 @@ final class ScreenAudio {
         if engine.isRunning { engine.stop() }
         format = nil
         resting = false
-        lock.lock(); queued = 0; rate = 1; ages = []; actual = nil; wantS = 0; needUs = 0; errMin = .max; errN = 0; dropLeft = 0; hubSync = false; lock.unlock()
+        lock.lock(); queued = 0; rate = 1; ages = []; actual = nil; wantS = 0; needUs = 0; errMin = .max; errN = 0; dropLeft = 0; hubSync = false; lastInfo = nil; lock.unlock()
     }
 }
 

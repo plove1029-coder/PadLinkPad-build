@@ -3616,7 +3616,7 @@ struct MusicBrowser: View {
             guard let job = finding else { return }
             var term = q
             var found = await withTaskCancellationHandler { await job.value } onCancel: { job.cancel() }
-            if !Task.isCancelled, found == nil, let first = hints.first, first != q {
+            if !Task.isCancelled, let first = hints.first, first != q, found == nil || Self.strayed(q, first, found) {
                 term = first
                 found = await find(first)
             }
@@ -3624,6 +3624,13 @@ struct MusicBrowser: View {
             early = found
             earlyTerm = term
         }
+    }
+
+    private static func strayed(_ typed: String, _ first: String, _ page: LaptopMusic.Page?) -> Bool {
+        func flat(_ s: String) -> String { s.lowercased().filter { !$0.isWhitespace } }
+        let t = flat(typed)
+        guard flat(first).hasPrefix(t), let items = page?.items, !items.isEmpty else { return false }
+        return !items.contains { flat($0.t).contains(t) || flat($0.s).contains(t) }
     }
 
     private func find(_ term: String) async -> LaptopMusic.Page? {

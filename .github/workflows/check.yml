@@ -22,8 +22,9 @@ jobs:
           persist-credentials: false
       - name: generate
         run: |
-          brew install xcodegen
-          cd ios && xcodegen generate --spec check.yml
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/xg.zip" https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
+          unzip -q "$RUNNER_TEMP/xg.zip" -d "$RUNNER_TEMP"
+          cd ios && "$RUNNER_TEMP/xcodegen/bin/xcodegen" generate --spec check.yml
       - name: check
         env:
           WHAT: ${{ inputs.what }}
