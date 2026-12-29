@@ -91,13 +91,38 @@ final class ScreenAudio {
     func push(_ b: ArraySlice<UInt8>) { q.async { self.pushPCM(b) } }
     func pushOpus(_ b: ArraySlice<UInt8>) { q.async { self.pushOpusNow(b) } }
     func stop() { q.sync { self.playRate = 0; self.stopNow() } }
-    func setMuted(_ m: Bool) { q.async { self.engine.mainMixerNode.outputVolume = m ? 0 : 1 } }
+    func setMuted(_ m: Bool) { q.async { self.muted = m; self.applyVolume() } }
+    private var muted = false
+    private var outVolume: Float = 1
+    private func applyVolume() {
+        let v: Float = muted || Self.hush ? 0 : 1
+        guard v != outVolume else { return }
+        outVolume = v
+        engine.mainMixerNode.outputVolume = v
+    }
+
+    static var listening = false
+    static var hush = false
+    private static var sessionMix = true
+
+    static func applySession() throws {
+        let mix: AVAudioSession.CategoryOptions = sessionMix ? [.mixWithOthers] : []
+        if listening {
+            try AVAudioSession.sharedInstance().setCategory(.playAndRecord, mode: .default,
+                                                            options: mix.union([.defaultToSpeaker, .allowBluetoothA2DP, .allowAirPlay]))
+        } else {
+            try AVAudioSession.sharedInstance().setCategory(.playback, mode: PipKeeper.sessionMode, options: mix)
+        }
+    }
     func setMix(_ mix: Bool) {
         q.async {
             guard self.mixWithOthers != mix else { return }
             self.mixWithOthers = mix
+            Self.sessionMix = mix
             guard self.format != nil else { return }
-            try? AVAudioSession.sharedInstance().setCategory(.playback, mode: PipKeeper.sessionMode, options: mix ? [.mixWithOthers] : [])
+            let t = CACurrentMediaTime()
+            try? Self.applySession()
+            event("소리 섞기 \(mix ? "켬" : "끔"): \(Int((CACurrentMediaTime() - t) * 1000))ms")
         }
     }
 
@@ -213,6 +238,7 @@ final class ScreenAudio {
 
     private func enqueue(_ buf: AVAudioPCMBuffer, laptopUs: Int64) {
         guard let format else { return }
+        applyVolume()
         let sr = format.sampleRate
         let dur = Double(buf.frameLength) / sr
         let s = AVAudioSession.sharedInstance()
@@ -355,7 +381,8 @@ final class ScreenAudio {
         stopNow()
         guard let f = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 2) else { return }
         do {
-            try AVAudioSession.sharedInstance().setCategory(.playback, mode: PipKeeper.sessionMode, options: mixWithOthers ? [.mixWithOthers] : [])
+            Self.sessionMix = mixWithOthers
+            try Self.applySession()
             try? AVAudioSession.sharedInstance().setPreferredIOBufferDuration(0.005)
             try AVAudioSession.sharedInstance().setActive(true)
             engine.connect(node, to: speed, format: f)

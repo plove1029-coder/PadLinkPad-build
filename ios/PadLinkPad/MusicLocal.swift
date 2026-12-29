@@ -37,6 +37,12 @@ final class MusicLocal: ObservableObject {
             if !a.isEmpty, a != "Apple Music" { count[a, default: 0] += 1 }
         }
         let name = count.max { $0.value < $1.value }?.key
+        var order: [String: Int] = [:]
+        for (i, p) in found.enumerated() {
+            let k = Self.key(p.name ?? "")
+            if order[k] == nil { order[k] = i }
+        }
+        ranks = order
         playlists = found
         me = name
         readAt = modified
@@ -70,11 +76,23 @@ final class MusicLocal: ObservableObject {
             }
             return out
         }.value
+        parts = [:]
         songs = found
         songsAt = modified
     }
 
     func songPart(_ x: LaptopMusic.Item) -> SongPart? {
+        guard !songs.isEmpty else { return nil }
+        let k = "\(x.t)\u{1f}\(x.s)"
+        if let known = parts[k] { return known.part }
+        let p = split(x)
+        parts[k] = Known(part: p)
+        return p
+    }
+    private struct Known { let part: SongPart? }
+    private var parts: [String: Known] = [:]
+
+    private func split(_ x: LaptopMusic.Item) -> SongPart? {
         guard let same = songs[Self.key(x.t)] else { return nil }
         let line = Self.flat(x.s) + " "
         var best: [SongPart] = []
@@ -100,9 +118,22 @@ final class MusicLocal: ObservableObject {
         return playlists.first { Self.key($0.name ?? "") == k }
     }
 
-    func rank(_ name: String) -> Int? {
-        let k = Self.key(name)
-        return playlists.firstIndex { Self.key($0.name ?? "") == k }
+    func rank(_ name: String) -> Int? { ranks[Self.key(name)] }
+    private var ranks: [String: Int] = [:]
+
+    static func rows(of list: MPMediaPlaylist) async -> [LaptopMusic.Item] {
+        let songs = list.items
+        return await Task.detached { () -> [LaptopMusic.Item] in
+            songs.prefix(30).enumerated().map { (i, m) -> LaptopMusic.Item in
+                let who = (m.artist ?? "").replacingOccurrences(of: " & ", with: ", ")
+                let sub = [who, m.albumTitle ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
+                return LaptopMusic.Item(i: i, t: m.title ?? "", s: sub, k: "song", d: nil, a: nil, n: nil, g: nil, e: m.isExplicitItem ? true : nil, u: nil)
+            }
+        }.value
+    }
+
+    static func same(_ a: LaptopMusic.Item, _ b: LaptopMusic.Item) -> Bool {
+        key(a.t) == key(b.t) && firstArtist(a.s) == firstArtist(b.s)
     }
 
     static func enrich(_ items: [LaptopMusic.Item], with list: MPMediaPlaylist) async -> [LaptopMusic.Item] {

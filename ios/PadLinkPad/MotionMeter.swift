@@ -21,9 +21,15 @@ final class MotionMeter: NSObject {
         frames = 0
         missed = 0
         longest = 0
+        draws = [:]
         let l = CADisplayLink(target: self, selector: #selector(step(_:)))
         l.add(to: .main, forMode: .common)
         link = l
+    }
+
+    private var draws: [String: Int] = [:]
+    func drew(_ who: String) {
+        if link != nil { draws[who, default: 0] += 1 }
     }
 
     @objc private func step(_ l: CADisplayLink) {
@@ -48,6 +54,8 @@ final class MotionMeter: NSObject {
         guard first > 0 else { return }
         let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
         let wait = Int(((first - start) * 1000).rounded()), stall = Int((longest * 1000).rounded())
-        event("움직임 \(name)(\(ver)): 첫 장까지 \(wait)ms, \(frames)장, 놓침 \(missed)장, 가장 긴 멈춤 \(stall)ms")
+        let again = draws.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }.joined(separator: "·")
+        event("움직임 \(name)(\(ver)): 첫 장까지 \(wait)ms, \(frames)장, 놓침 \(missed)장, 가장 긴 멈춤 \(stall)ms"
+              + (again.isEmpty ? "" : ", 다시 그림 \(again)"))
     }
 }

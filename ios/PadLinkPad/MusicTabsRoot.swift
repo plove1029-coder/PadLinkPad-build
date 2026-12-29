@@ -326,7 +326,7 @@ private struct PopWhenAsked: UIViewRepresentable {
 struct MusicStack<C: View>: View {
     var active = false
     @ViewBuilder let content: () -> C
-    @ObservedObject private var music = LaptopMusic.shared
+    @ObservedObject private var shell = MusicShell.shared
     @State private var go: LaptopMusic.GoRequest?
     @State private var goOn = false
 
@@ -335,13 +335,13 @@ struct MusicStack<C: View>: View {
             .background(NavigationLink(destination: Group { if let g = go { MusicWebPage(url: g.url, title: g.title, focus: g.song).id(g.id) } },
                                        isActive: $goOn) { EmptyView() }.hidden())
             .background(PopWhenAsked().accessibilityHidden(true))
-            .onAppear { take(music.goRequest) }
-            .onChange(of: music.goRequest) { take($0) }
+            .onAppear { take(shell.goRequest) }
+            .onChange(of: shell.goRequest) { take($0) }
     }
 
     private func take(_ r: LaptopMusic.GoRequest?) {
         guard active, let r else { return }
-        music.goRequest = nil
+        shell.goRequest = nil
         go = r
         goOn = true
     }
@@ -361,7 +361,8 @@ struct MusicRoot: View {
     @State private var pick: Pick = .home
     @State private var started = false
     @State private var showPlayer = false
-    @ObservedObject private var music = LaptopMusic.shared
+    private let music = LaptopMusic.shared
+    @ObservedObject private var shell = MusicShell.shared
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -378,7 +379,7 @@ struct MusicRoot: View {
             await loadNav()
             await MusicWebStore.shared.loadRecentAdded()
         }
-        .onChange(of: music.goRequest) { r in if r != nil, case .nav = pick { pick = .home } }
+        .onChange(of: shell.goRequest) { r in if r != nil, case .nav = pick { pick = .home } }
         .onAppear {
             music.watch(true)
             music.loadModes()
@@ -418,13 +419,17 @@ struct MusicRoot: View {
 
 @available(iOS 18.0, *)
 private struct BarPlaceReader: ViewModifier {
+    let name: String
     @Environment(\.tabBarPlacement) private var now
-    @Binding var place: TabBarPlacement?
+
+    private func note(_ p: TabBarPlacement?) {
+        event("음악 칸 「\(name)」 자리: \(p == .topBar ? "위 막대" : p == .sidebar ? "사이드바" : "모름")")
+    }
 
     func body(content: Content) -> some View {
         content
-            .onAppear { place = now }
-            .onChange(of: now) { _, new in place = new }
+            .onAppear { note(now) }
+            .onChange(of: now) { _, new in note(new) }
     }
 }
 
@@ -432,19 +437,17 @@ private struct BarPlaceReader: ViewModifier {
 private struct MusicTabsModern: View {
     @Binding var pick: MusicRoot.Pick
     let open: (String?) -> Void
-    @ObservedObject private var music = LaptopMusic.shared
+    @ObservedObject private var shell = MusicShell.shared
     @ObservedObject private var thumbs = NavThumbs.shared
     @ObservedObject private var local = MusicLocal.shared
     @ObservedObject private var tint = MusicTint.shared
     @Environment(\.horizontalSizeClass) private var size
     @AppStorage("musicTabCustomization") private var custom: TabViewCustomization
     private var wide: Bool { size == .regular }
-    @State private var barPlace: TabBarPlacement?
-    private func sectionName(_ group: String) -> String {
-        if barPlace == .topBar, case .nav(let g, let t) = pick, g == group { return t }
-        return group
-    }
-    private var libItems: [LaptopMusic.NavItem] { music.nav.filter { $0.g == "보관함" } }
+    @AppStorage("musicBarTab") private var barTab = ""
+    private static func barKey(_ g: String, _ t: String) -> String { "\(g)\u{1f}\(t)" }
+    private func inBar(_ n: LaptopMusic.NavItem) -> Visibility { Self.barKey(n.g, n.t) == barTab ? .visible : .hidden }
+    private var libItems: [LaptopMusic.NavItem] { shell.nav.filter { $0.g == "보관함" } }
     private var lists: [LaptopMusic.NavItem] {
         let pinned = ["모든 플레이리스트", "즐겨찾는 노래"]
         func group(_ t: String) -> Int {
@@ -452,13 +455,14 @@ private struct MusicTabsModern: View {
             if (0xAC00...0xD7A3).contains(c.value) || (0x3131...0x318E).contains(c.value) { return 1 }
             return CharacterSet.letters.contains(c) ? 2 : 3
         }
-        return music.nav.filter { $0.g == "플레이리스트" }.sorted { a, b in
+        let all: [LaptopMusic.NavItem] = shell.nav.filter { $0.g == "플레이리스트" }
+        var ranks: [String: Int] = [:]
+        if !local.playlists.isEmpty { for n in all { ranks[n.t] = local.rank(n.t) } }
+        return all.sorted { a, b in
             let pa = pinned.firstIndex(of: a.t) ?? 9, pb = pinned.firstIndex(of: b.t) ?? 9
             if pa != pb { return pa < pb }
-            if !local.playlists.isEmpty {
-                let ra = local.rank(a.t) ?? Int.max, rb = local.rank(b.t) ?? Int.max
-                if ra != rb { return ra < rb }
-            }
+            let ra = ranks[a.t] ?? Int.max, rb = ranks[b.t] ?? Int.max
+            if ra != rb { return ra < rb }
             let ga = group(a.t), gb = group(b.t)
             if ga != gb { return ga < gb }
             return a.t.localizedCaseInsensitiveCompare(b.t) == .orderedAscending
@@ -472,6 +476,7 @@ private struct MusicTabsModern: View {
     }
 
     var body: some View {
+        let _ = MotionMeter.shared.drew("뼈대")
         TabView(selection: picking) {
             Tab("홈", systemImage: "house.fill", value: MusicRoot.Pick.home) {
                 MusicStack(active: pick == .home) { MusicHomeTab() }
@@ -496,21 +501,21 @@ private struct MusicTabsModern: View {
             }
             .customizationID("music.search")
             if wide {
-                TabSection(sectionName("보관함")) {
+                TabSection("보관함") {
                     ForEach(libItems, id: \.self) { n in
                         Tab(n.t, systemImage: MusicBrowser.navSymbol(n), value: MusicRoot.Pick.nav(n.g, n.t)) {
-                            MusicStack { MusicPageView(source: .nav(n.g, n.t), title: n.t) }.modifier(BarPlaceReader(place: $barPlace))
+                            MusicStack { MusicPageView(source: .nav(n.g, n.t), title: n.t) }.modifier(BarPlaceReader(name: n.t))
                         }
                         .customizationID("music.nav.\(n.t)")
-                        .defaultVisibility(.hidden, for: .tabBar)
+                        .defaultVisibility(inBar(n), for: .tabBar)
                     }
                 }
                 .customizationID("music.section.library.v2")
                 .defaultVisibility(.hidden, for: .tabBar)
-                TabSection(sectionName("플레이리스트")) {
+                TabSection("플레이리스트") {
                     ForEach(lists, id: \.self) { n in
                         Tab(value: MusicRoot.Pick.nav(n.g, n.t)) {
-                            MusicStack { MusicPageView(source: .nav(n.g, n.t), title: n.t) }.modifier(BarPlaceReader(place: $barPlace))
+                            MusicStack { MusicPageView(source: .nav(n.g, n.t), title: n.t) }.modifier(BarPlaceReader(name: n.t))
                         } label: {
                             Label {
                                 Text(n.t)
@@ -519,7 +524,7 @@ private struct MusicTabsModern: View {
                             }
                         }
                         .customizationID("music.list.\(n.t)")
-                        .defaultVisibility(.hidden, for: .tabBar)
+                        .defaultVisibility(inBar(n), for: .tabBar)
                     }
                 }
                 .customizationID("music.section.lists.v2")
@@ -528,6 +533,7 @@ private struct MusicTabsModern: View {
         }
         .tabViewStyle(.sidebarAdaptable)
         .tabViewCustomization($custom)
+        .onChange(of: pick) { _, new in if case .nav(let g, let t) = new { barTab = Self.barKey(g, t) } }
         .tabViewSidebarBottomBar {
             if wide, let me = local.me {
                 HStack(spacing: 12) {
@@ -578,7 +584,7 @@ private struct MusicAccessoryBar: View {
     private var playing: Bool { state == "playing" }
 
     var body: some View {
-        if size == .regular && placement != .inline { pad.frame(height: 58) } else { phone }
+        if size == .regular && placement != .inline { pad.frame(height: 58).frame(maxWidth: 690) } else { phone }
     }
 
     private func idleRow(art: CGFloat) -> some View {
@@ -618,7 +624,7 @@ private struct MusicAccessoryBar: View {
                             Color.secondary.opacity(0.15)
                             if let img = music.art, !music.loadingPlay { Image(uiImage: img).resizable().scaledToFill() }
                         }
-                        .frame(width: 36, height: 36)
+                        .frame(width: 46, height: 46)
                         .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                         .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 1) {
@@ -637,7 +643,7 @@ private struct MusicAccessoryBar: View {
                     .accessibilityAddTraits(.isButton)
                     .accessibilityHint("플레이어를 열어요")
                 } else {
-                    idleRow(art: 36)
+                    idleRow(art: 46)
                 }
             }
             .padding(.leading, 12)
@@ -714,7 +720,7 @@ private struct MusicAccessoryBar: View {
 
 
 struct MusicHomeTab: View {
-    @ObservedObject private var music = LaptopMusic.shared
+    private let music = LaptopMusic.shared
     @ObservedObject private var past = MusicPast.shared
     @ObservedObject private var store = MusicWebStore.shared
     @Environment(\.horizontalSizeClass) private var size
@@ -803,7 +809,7 @@ struct MusicHomeTab: View {
 
 
 struct MusicLibraryTab: View {
-    @ObservedObject private var music = LaptopMusic.shared
+    @ObservedObject private var shell = MusicShell.shared
     @ObservedObject private var store = MusicWebStore.shared
     @State private var target: LaptopMusic.Item?
     @State private var go = false
@@ -826,7 +832,7 @@ struct MusicLibraryTab: View {
             }
             Section {
                 NavigationLink(destination: MusicPlaylistList()) { row("플레이리스트", "music.note.list") }
-                ForEach(music.nav.filter { $0.g == "보관함" }, id: \.self) { n in
+                ForEach(shell.nav.filter { $0.g == "보관함" }, id: \.self) { n in
                     NavigationLink(destination: MusicPageView(source: .nav(n.g, n.t), title: n.t)) { row(n.t, MusicBrowser.navSymbol(n)) }
                 }
             }
@@ -861,10 +867,10 @@ struct MusicLibraryTab: View {
 }
 
 struct MusicPlaylistList: View {
-    @ObservedObject private var music = LaptopMusic.shared
+    @ObservedObject private var shell = MusicShell.shared
     var body: some View {
         List {
-            ForEach(music.nav.filter { $0.g == "플레이리스트" }, id: \.self) { n in
+            ForEach(shell.nav.filter { $0.g == "플레이리스트" }, id: \.self) { n in
                 NavigationLink(destination: MusicPageView(source: .nav(n.g, n.t), title: n.t)) {
                     HStack(spacing: 12) {
                         ZStack {
@@ -1052,10 +1058,11 @@ struct MusicListMore: View {
     var share: () -> Void = {}
     var tracks: [MusicWeb.Item] = []
     var albumArtist: String? = nil
-    @ObservedObject private var music = LaptopMusic.shared
+    private let music = LaptopMusic.shared
+    @ObservedObject private var shell = MusicShell.shared
     @State private var credits = false
 
-    private var lists: [LaptopMusic.NavItem] { music.nav.filter { $0.g == "플레이리스트" } }
+    private var lists: [LaptopMusic.NavItem] { shell.nav.filter { $0.g == "플레이리스트" } }
 
     @ViewBuilder private var top: some View {
         Button { Task { _ = await music.addLink(url) } } label: { Label("추가", systemImage: "plus.circle.fill") }
@@ -1490,11 +1497,11 @@ struct MusicBrickGrid: View {
                         .aspectRatio(1.79, contentMode: .fit)
                         .overlay {
                             GeometryReader { g in
-                                if let url = MusicWeb.art(it.a, g.size.width, g.size.height) { CoverImage(url: url) }
+                                if let url = MusicWeb.art(it.a?.replacingOccurrences(of: "{h}bb.", with: "{h}sr."), g.size.width, g.size.height) { CoverImage(url: url) }
                             }
                         }
                         .overlay(alignment: .bottomLeading) {
-                            Text(it.title).font(.title3.weight(.semibold)).foregroundColor(.white).lineLimit(2)
+                            Text(it.title).font(wide ? Font.headline : Font.title3.weight(.semibold)).foregroundColor(.white).lineLimit(2)
                                 .padding(.horizontal, 14).padding(.bottom, 12)
                         }
                         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))

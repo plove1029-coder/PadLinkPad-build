@@ -29,13 +29,20 @@ final class MusicPast: ObservableObject {
     @Published var items: [LaptopMusic.Item] = []
 }
 
+final class MusicShell: ObservableObject {
+    static let shared = MusicShell()
+    @Published var nav: [LaptopMusic.NavItem] = []
+    @Published var goRequest: LaptopMusic.GoRequest?
+}
+
 final class LaptopMusic: ObservableObject {
     static let shared = LaptopMusic()
     private let panel = MusicPanel.shared
     private let past = MusicPast.shared
+    private let shell = MusicShell.shared
 
     struct GoRequest: Equatable { let id = UUID(); let url: String; let title: String; var song: String? = nil }
-    @Published var goRequest: GoRequest?
+    var goRequest: GoRequest? { get { shell.goRequest } set { shell.goRequest = newValue } }
 
     struct QueueToast: Equatable { let id = UUID(); let next: Bool }
     @Published var queueToast: QueueToast?
@@ -131,7 +138,7 @@ final class LaptopMusic: ObservableObject {
     var trouble: String { !note.isEmpty ? note : lost ? "노트북에 연결할 수 없어요" : "" }
     @Published private(set) var loadingPlay = false
     @Published var failure: String?
-    @Published var nav: [NavItem] = []
+    var nav: [NavItem] { get { shell.nav } set { shell.nav = newValue } }
     @Published private(set) var art: UIImage?
     private var artKey = ""
     private var artTryKey = ""
@@ -884,6 +891,7 @@ struct AppleMusicMark: View {
 
 struct MusicCard: View {
     @ObservedObject var music = LaptopMusic.shared
+    @ObservedObject private var shell = MusicShell.shared
     var enabled = true
     @State private var showPlayer = false
     @State private var showMusic = false
@@ -934,7 +942,7 @@ struct MusicCard: View {
         .onDisappear { music.watch(false) }
         .musicPlayer($showPlayer)
         .fullScreenCover(isPresented: $showMusic) { MusicRoot(startWithPlayer: musicWithPlayer) }
-        .onChange(of: music.goRequest) { r in if r != nil, !showMusic { musicWithPlayer = false; showMusic = true } }
+        .onChange(of: shell.goRequest) { r in if r != nil, !showMusic { musicWithPlayer = false; showMusic = true } }
     }
 
     private var emptyRow: some View {
@@ -1134,6 +1142,7 @@ struct MusicPlayer: View {
     private var shownPlaying: Bool { tapPlaying ?? playing }
 
     var body: some View {
+        let _ = MotionMeter.shared.drew("플레이어")
         GeometryReader { geo in
             let tall = geo.size.height > 700
             let side = max(120, min(geo.size.width - 48, geo.size.height - (tall ? 400 : 333), 420))
@@ -1856,11 +1865,11 @@ struct MusicPlayer: View {
 
     private func airplayButton(name showName: Bool) -> some View {
         let port = speaker.trimPort
-        let builtIn = AVAudioSession.sharedInstance().currentRoute.outputs.first?.portType == .builtInSpeaker
-        let out = AVAudioSession.sharedInstance().currentRoute.outputs.first
+        let kind = speaker.outType
+        let builtIn = kind == .builtInSpeaker
         return Group {
-            if speaker.on && showName && !builtIn && out != nil && !classicLook {
-                outputPill(out!)
+            if let kind, speaker.on, showName, !builtIn, !classicLook {
+                outputPill(kind)
             } else if speaker.on {
                 RoutePicker(tint: UIColor.white.withAlphaComponent(0.6), active: UIColor.white.withAlphaComponent(0.6)).frame(width: 44, height: 44)
                     .scaleEffect(tallPhone ? 1.11 : 1)
@@ -1884,9 +1893,9 @@ struct MusicPlayer: View {
         }
     }
 
-    private func outputPill(_ out: AVAudioSessionPortDescription) -> some View {
+    private func outputPill(_ port: AVAudioSession.Port) -> some View {
         let kind: String
-        switch out.portType {
+        switch port {
         case .headphones, .usbAudio: kind = "headphones"
         case .carAudio: kind = "car.fill"
         case .HDMI: kind = "tv"
@@ -1903,7 +1912,7 @@ struct MusicPlayer: View {
         .frame(width: 97, height: 32)
         .background(Capsule().fill(Color.white.opacity(0.1)))
         .accessibilityHidden(true)
-        .overlay(RoutePicker(tint: .clear, active: .clear).accessibilityLabel("AirPlay").accessibilityValue(out.portName))
+        .overlay(RoutePicker(tint: .clear, active: .clear).accessibilityLabel("AirPlay").accessibilityValue(speaker.trimPort))
         .frame(height: 44)
     }
 
@@ -2666,17 +2675,21 @@ struct MusicItems: View {
     var hideLastLine = false
     var padList = false
     var tableWidth: CGFloat? = nil
-    @ObservedObject var music = LaptopMusic.shared
+    var hold: ((LaptopMusic.Item, LaptopMusic.PlayHow) -> Void)? = nil
+    var waiting: Int? = nil
+    private let music = LaptopMusic.shared
     @ObservedObject var local = MusicLocal.shared
     @Environment(\.horizontalSizeClass) private var sizeClass
     private var tight: Bool { padList || tableWidth != nil }
 
     private func act(_ item: LaptopMusic.Item, _ how: LaptopMusic.PlayHow) {
         onPick?(item)
+        if let hold { return hold(item, how) }
         if item.k == "station", let u = item.u { music.playLink(u) } else { music.play(ctx: ctx, item: item, how: how) }
     }
 
     var body: some View {
+        let _ = MotionMeter.shared.drew("목록")
         ForEach(items) { item in
             if item.k == "song" {
                 HStack(spacing: tableWidth == nil ? 12 : 0) {
@@ -2686,12 +2699,17 @@ struct MusicItems: View {
                     }
                         .buttonStyle(.plain)
                         .accessibilityHint("노트북에서 재생해요")
-                    Menu { queueButtons(item) } label: {
-                        MusicTrailing.dotsBox(height: numbered ? 40 : 44, color: padList ? Color.white.opacity(0.63) : .primary)
+                    if waiting == item.i {
+                        ProgressView().frame(width: 44, height: numbered ? 40 : 44)
+                            .accessibilityLabel("재생 준비 중")
+                    } else {
+                        Menu { queueButtons(item) } label: {
+                            MusicTrailing.dotsBox(height: numbered ? 40 : 44, color: padList ? Color.white.opacity(0.63) : .primary)
+                        }
+                        .buttonStyle(.borderless)
+                        .tint(padList ? Color.white.opacity(0.63) : .primary)
+                        .accessibilityLabel("\(item.t) 더 보기")
                     }
-                    .buttonStyle(.borderless)
-                    .tint(padList ? Color.white.opacity(0.63) : .primary)
-                    .accessibilityLabel("\(item.t) 더 보기")
                 }
                     .separatorEnd(inset: tight ? 8 : numbered && sizeClass != .regular ? 10 : 0)
                     .modifier(MusicRowInsets(vertical: tight ? 4 : numbered && item.n != nil ? 8 : 10))
@@ -2948,8 +2966,41 @@ struct RecentPick: Codable, Hashable {
     }
 }
 
+private struct MusicScopePicker: View {
+    @Binding var lib: Bool
+    @Namespace private var spot
+
+    var body: some View {
+        HStack(spacing: 0) {
+            cell("Apple Music", false)
+            cell("보관함", true)
+        }
+        .padding(3)
+        .frame(height: 44)
+        .glass(Capsule())
+        .animation(UI.move, value: lib)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("찾을 곳")
+    }
+
+    private func cell(_ name: String, _ value: Bool) -> some View {
+        let on = lib == value
+        return Button { lib = value } label: {
+            Text(name).font(.subheadline.weight(.semibold)).foregroundColor(.primary).lineLimit(1)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background {
+                    if on { Capsule().fill(Color(.systemBackground)).matchedGeometryEffect(id: "on", in: spot) }
+                }
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+}
+
 struct MusicBrowser: View {
-    @ObservedObject private var music = LaptopMusic.shared
+    private let music = LaptopMusic.shared
+    @ObservedObject private var shell = MusicShell.shared
     @State private var query = ""
     @State private var lib = false
     @State private var result: LaptopMusic.Page?
@@ -2976,8 +3027,15 @@ struct MusicBrowser: View {
     private var wide: Bool { sizeClass == .regular }
     @State private var tab: String?
     @FocusState private var focused: Bool
+    @StateObject private var voice = VoiceSearch()
+    @State private var spoken = ""
 
     private var scopeName: String { lib ? "보관함" : "Apple Music" }
+
+    private var fieldHint: String {
+        if voice.phase == .on { return "듣는 중" }
+        return lib ? "보관함" : "아티스트, 노래, 가사 등"
+    }
 
     private var searchField: some View {
         HStack(spacing: 8) {
@@ -2992,7 +3050,7 @@ struct MusicBrowser: View {
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
                 }
-                TextField(lib ? "보관함" : "아티스트, 노래, 가사 등", text: $query)
+                TextField(fieldHint, text: $query)
                     .submitLabel(.search)
                     .disableAutocorrection(true)
                     .textInputAutocapitalization(.never)
@@ -3000,7 +3058,23 @@ struct MusicBrowser: View {
                     .onSubmit { search() }
             }
             .clipped()
-            if !query.isEmpty {
+            if voice.phase != .off {
+                Button { voice.finish() } label: {
+                    Group {
+                        if voice.phase == .on { ListeningMic() } else { ProgressView() }
+                    }
+                    .frame(width: 32, height: wide ? 44 : 38, alignment: .trailing).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(voice.phase == .on ? "받아쓰기 중단" : "받아쓰기 준비 중")
+            } else if query.isEmpty {
+                Button { spoken = ""; focused = false; voice.start() } label: {
+                    Image(systemName: "mic.fill").foregroundColor(.primary)
+                        .frame(width: 32, height: wide ? 44 : 38, alignment: .trailing).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("받아쓰기")
+            } else {
                 Button { query = "" } label: {
                     Image(systemName: "xmark.circle.fill").symbolRenderingMode(.palette)
                         .foregroundStyle(Color(.systemBackground), Color.primary)
@@ -3025,12 +3099,16 @@ struct MusicBrowser: View {
         .accessibilityLabel("닫기")
     }
 
-    private var scopePicker: some View {
-        Picker("찾을 곳", selection: $lib) {
-            Text("Apple Music").tag(false)
-            Text("보관함").tag(true)
+    @ViewBuilder private var scopePicker: some View {
+        if wide {
+            MusicScopePicker(lib: $lib)
+        } else {
+            Picker("찾을 곳", selection: $lib) {
+                Text("Apple Music").tag(false)
+                Text("보관함").tag(true)
+            }
+            .pickerStyle(.segmented)
         }
-        .pickerStyle(.segmented)
     }
 
     @ViewBuilder private func recentMenu(_ p: RecentPick) -> some View {
@@ -3046,8 +3124,8 @@ struct MusicBrowser: View {
                     Color(.tertiarySystemFill)
                     if let a = it.a, let url = URL(string: a) { CoverImage(url: url) }
                 }
-                .frame(width: 44, height: 44)
-                .clipShape(RoundedRectangle(cornerRadius: p.k == "artist" ? 22 : 4, style: .continuous))
+                .frame(width: 42, height: 42)
+                .clipShape(RoundedRectangle(cornerRadius: p.k == "artist" ? 21 : 4, style: .continuous))
                 .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
@@ -3058,9 +3136,9 @@ struct MusicBrowser: View {
                 }
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 10)
+            .padding(.horizontal, 12)
             .frame(width: 258, height: 65)
-            .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .background(Color(.quaternarySystemFill), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
         .buttonStyle(.plain)
@@ -3114,7 +3192,7 @@ struct MusicBrowser: View {
 
     private var groups: [String] {
         var seen: [String] = []
-        for n in music.nav where !seen.contains(n.g) { seen.append(n.g) }
+        for n in shell.nav where !seen.contains(n.g) { seen.append(n.g) }
         return seen
     }
 
@@ -3137,7 +3215,7 @@ struct MusicBrowser: View {
                         }
                     }
                 }
-                .listRowInsets(EdgeInsets(top: 6, leading: wide ? 17 : 20, bottom: 6, trailing: wide ? 17 : 20))
+                .listRowInsets(EdgeInsets(top: wide ? 0 : 6, leading: wide ? 17 : 20, bottom: wide ? 12 : 6, trailing: wide ? 17 : 20))
                 .listRowSeparator(.hidden)
                 if let r = result, !typing, !stale, MusicResults.tabs(r.items ?? []).count > 1 {
                     MusicTabs(tabs: MusicResults.tabs(r.items ?? []), pick: $tab)
@@ -3160,14 +3238,16 @@ struct MusicBrowser: View {
             if result == nil, !lib, query.isEmpty, !loading, !recent.isEmpty, wide || focused {
                 Section {
                     HStack {
-                        Text("최근 검색한 항목").font(.headline).foregroundColor(.primary)
+                        Text("최근 검색한 항목").font(wide ? Font.title3.weight(.bold) : Font.headline).foregroundColor(.primary)
+                            .accessibilityAddTraits(.isHeader)
                         Spacer()
                         Button("지우기") { askClear = true }
-                            .font(.subheadline)
+                            .font(wide ? Font.body : Font.subheadline)
                             .foregroundColor(.red)
                             .buttonStyle(.plain)
                     }
                     .padding(.top, 10)
+                    .padding(.trailing, wide ? MusicRowInsets.lead(true) - MusicRowInsets.trail(true) : 0)
                     .modifier(MusicRowInsets(vertical: 8))
                     .listRowSeparator(wide ? .hidden : .visible)
                     if wide {
@@ -3201,8 +3281,15 @@ struct MusicBrowser: View {
                 }
             }
             if result == nil, !lib, query.isEmpty, !loading, wide || !focused {
+                if wide {
+                    Text("카테고리 둘러보기").font(.title3.weight(.bold)).foregroundColor(.primary)
+                        .accessibilityAddTraits(.isHeader)
+                        .padding(.top, 10)
+                        .modifier(MusicRowInsets(vertical: 8))
+                        .listRowSeparator(.hidden)
+                }
                 MusicCategoryGrid()
-                    .listRowInsets(EdgeInsets(top: wide ? 20 : 8, leading: MusicRowInsets.lead(wide), bottom: 8, trailing: MusicRowInsets.lead(wide)))
+                    .listRowInsets(EdgeInsets(top: 8, leading: MusicRowInsets.lead(wide), bottom: 8, trailing: MusicRowInsets.lead(wide)))
                     .listRowSeparator(.hidden)
             }
             if typing {
@@ -3242,7 +3329,7 @@ struct MusicBrowser: View {
             } else if lib {
                 ForEach(groups, id: \.self) { g in
                     Section(header: Text(g)) {
-                        ForEach(music.nav.filter { $0.g == g }, id: \.self) { n in
+                        ForEach(shell.nav.filter { $0.g == g }, id: \.self) { n in
                             NavigationLink(destination: MusicPageView(source: .nav(n.g, n.t), title: n.t)) {
                                 HStack(spacing: 12) {
                                     if let a = n.a, let url = URL(string: a) {
@@ -3265,7 +3352,9 @@ struct MusicBrowser: View {
         .background(NavigationLink(destination: openDestination, isActive: $opening) { EmptyView() }.hidden())
         .navigationTitle(wide ? "" : "검색")
         .musicTabTitle(!wide, title: "검색")
+        .modifier(VoiceHook(voice: voice, hear: { spoken = $0; query = $0 }, done: { pick($0) }))
         .onChange(of: query) { q in
+            if q != spoken { voice.stop() }
             guard q.isEmpty else { return suggest(q) }
             guessing?.cancel(); terms = []; early = nil
             searchSeq += 1
@@ -3450,7 +3539,7 @@ struct MusicPageView: View {
     }
     let source: Source
     let title: String
-    @ObservedObject private var music = LaptopMusic.shared
+    private let music = LaptopMusic.shared
     @State private var page: LaptopMusic.Page?
     @State private var items: [LaptopMusic.Item] = []
     @State private var fresh = false
@@ -3472,6 +3561,8 @@ struct MusicPageView: View {
     @State private var localName: String?
     @State private var localAuthor: String?
     @State private var localShare: URL?
+    @State private var held: (item: LaptopMusic.Item, how: LaptopMusic.PlayHow, tries: Int)?
+    private var early: Bool { !fresh && page?.ctx == nil && !items.isEmpty }
     private var deep: Color? {
         guard scheme == .dark else { return nil }
         return wide ? MusicWeb.padDeep(web?.head?.c ?? coverHex) : MusicWeb.deep(web?.head?.c)
@@ -3580,15 +3671,15 @@ struct MusicPageView: View {
                 } else {
                     MusicItems(ctx: page?.ctx ?? "", items: shownItems, numbered: page?.head?.k == "album",
                                rowBackground: deepTop.map { _ in Color.clear }, hideLastLine: !footer.isEmpty && end, padList: padList,
-                               tableWidth: tableWidth)
+                               tableWidth: tableWidth, hold: early ? { hold($0, $1) } : nil, waiting: held?.item.i)
                 }
-                if fresh && !end && problem.isEmpty {
+                if (fresh || early) && !end && problem.isEmpty {
                     HStack(spacing: 12) {
                         ProgressView().frame(minWidth: 28)
                         Text("더 불러오는 중").font(.subheadline).foregroundStyle(.secondary)
                     }
                     .onAppear { if !loading { Task { await more() } } }
-                    .id(items.count)
+                    .id("\(items.count) \(fresh)")
                     .listRowBackground(deepTop.map { _ in Color.clear })
                 }
             }
@@ -3655,6 +3746,7 @@ struct MusicPageView: View {
                         Button { music.queueAll(ctx: p.ctx ?? "", next: true) } label: { Label("바로 다음에 재생", systemImage: "text.line.first.and.arrowtriangle.forward") }
                         Button { music.queueAll(ctx: p.ctx ?? "", next: false) } label: { Label("이 다음에 재생", systemImage: "text.line.last.and.arrowtriangle.forward") }
                     } label: { Image(systemName: "ellipsis") }
+                    .disabled(p.ctx == nil)
                     .accessibilityLabel("더 보기")
                 }
             }
@@ -3662,7 +3754,10 @@ struct MusicPageView: View {
         .onAppear { if padList { MusicTint.shared.sidebar = deep } }
         .onChange(of: coverHex) { _ in if padList { MusicTint.shared.sidebar = deep } }
         .onChange(of: page?.ctx) { _ in if padList { MusicTint.shared.sidebar = deep } }
-        .onDisappear { if padList { MusicTint.shared.sidebar = nil } }
+        .onDisappear {
+            held = nil
+            if padList { MusicTint.shared.sidebar = nil }
+        }
         .modifier(WidthReader(width: $width))
         .navigationTitle(barTitle)
         .musicTabTitle(bigTitle)
@@ -3696,6 +3791,7 @@ struct MusicPageView: View {
             Task { await applyLocal() }
         }
         if page == nil, case .open(_, let item) = source { page = Self.ahead(item); cover = Self.bigCover(item.a) }
+        if wide, page == nil || items.isEmpty, let name = listName { preview(name) }
         let cmd: String
         switch source {
         case .nav(let g, let t): cmd = "NAV \(LaptopMusic.b64("\(g)\u{1f}\(t)")) later"
@@ -3705,8 +3801,9 @@ struct MusicPageView: View {
             let r = try await music.call(cmd, LaptopMusic.Page.self)
             if r.ok {
                 let old = Dictionary(items.map { ("\($0.t)\u{1f}\($0.s)", $0) }, uniquingKeysWith: { a, _ in a })
+                let shown = page?.ctx == nil ? items : []
                 items = (r.items ?? []).map { x in
-                    guard let o = old["\(x.t)\u{1f}\(x.s)"] else { return x }
+                    guard let o = old["\(x.t)\u{1f}\(x.s)"] ?? shown.first(where: { $0.i == x.i && $0.t == x.t }) else { return x }
                     var y = x
                     if y.a == nil { y.a = o.a }
                     return y
@@ -3716,8 +3813,10 @@ struct MusicPageView: View {
                 end = r.end ?? false
                 Task { await remember() }
                 Task { await applyLocal() }
-            } else { problem = r.note ?? "열 수 없어요" }
+                Task { playHeld() }
+            } else { held = nil; problem = r.note ?? "열 수 없어요" }
         } catch {
+            held = nil
             if !Task.isCancelled { problem = "노트북에 연결할 수 없어요. 같은 Wi-Fi인지 확인해 주세요" }
         }
         if fresh, page?.head != nil {
@@ -3726,6 +3825,61 @@ struct MusicPageView: View {
             Task {
                 for _ in 0..<3 where !Task.isCancelled && items.prefix(60).contains(where: { $0.a == nil }) { await loadArt() }
             }
+        }
+    }
+
+    private var listName: String? {
+        switch source {
+        case .nav("플레이리스트", let t): return allLists ? nil : t
+        case .open(_, let x) where x.k == "playlist" || (x.k == "other" && x.s.isEmpty): return x.t
+        default: return nil
+        }
+    }
+
+    private func preview(_ name: String) {
+        let art = MusicShell.shared.nav.first { $0.g == "플레이리스트" && $0.t == name }?.a
+        if page == nil {
+            guard let art else { return }
+            page = LaptopMusic.Page(ok: true, ctx: nil, title: name, all: nil, end: nil, items: nil, note: nil,
+                                    head: LaptopMusic.Head(k: "playlist", t: name, s: "", m: ""))
+            cover = Self.bigCover(art)
+        } else if cover == nil {
+            cover = Self.bigCover(art)
+        }
+        guard page?.ctx == nil, page?.head?.k == "playlist" else { return }
+        Task { await paint() }
+        Task {
+            await applyLocal()
+            guard !fresh, items.isEmpty, let p = MusicLocal.shared.playlist(name) else { return }
+            let rows = await MusicLocal.rows(of: p)
+            guard !fresh, items.isEmpty else { return }
+            items = rows
+            await applyLocal()
+        }
+    }
+
+    private func paint() async {
+        guard coverHex == nil, wide, let u = cover, let res = try? await URLSession.shared.data(from: u), let img = UIImage(data: res.0) else { return }
+        coverHex = MusicWeb.averageHex(img)
+    }
+
+    private func hold(_ x: LaptopMusic.Item, _ how: LaptopMusic.PlayHow) {
+        held = (x, how, 0)
+        if fresh { playHeld() } else if !loading { Task { await load() } }
+    }
+
+    private func playHeld() {
+        guard fresh, let h = held, let ctx = page?.ctx else { return }
+        let same = items.filter { MusicLocal.same($0, h.item) }
+        if let hit = same.first(where: { $0.s == h.item.s }) ?? same.first(where: { $0.i == h.item.i }) ?? (same.count == 1 ? same[0] : nil) {
+            held = nil
+            music.play(ctx: ctx, item: hit, how: h.how)
+        } else if end || !problem.isEmpty || h.tries >= 5 {
+            held = nil
+            music.failure = "노트북 목록에서 「\(h.item.t)」을 찾을 수 없어요"
+        } else {
+            held = (h.item, h.how, h.tries + 1)
+            Task { await more() }
         }
     }
 
@@ -3745,9 +3899,7 @@ struct MusicPageView: View {
         guard let ctx = page?.ctx,
               let r = try? await music.call("PAGEART \(ctx)", LaptopMusic.PageArt.self), r.ok else { return }
         if let c = r.cover { cover = URL(string: c) }
-        if coverHex == nil, wide, let u = cover, let res = try? await URLSession.shared.data(from: u), let img = UIImage(data: res.0) {
-            coverHex = MusicWeb.averageHex(img)
-        }
+        await paint()
         for row in r.items ?? [] { rowArt[row.i] = row.a }
         items = items.map { var x = $0; if x.a == nil { x.a = rowArt[x.i] }; return x }
         await remember()
@@ -3768,7 +3920,7 @@ struct MusicPageView: View {
         var byID: [Int: LaptopMusic.Item] = [:]
         for x in done { byID[x.i] = x }
         items = items.map { x in
-            guard let y = byID[x.i] else { return x }
+            guard let y = byID[x.i], y.t == x.t else { return x }
             var z = x
             if y.d != x.d { z.d = y.d }
             if let a = y.a, a.hasPrefix("data:") { z.a = a }
@@ -3786,8 +3938,10 @@ struct MusicPageView: View {
                 items += r.items ?? []
                 end = r.end ?? true
                 if page?.head?.k == "playlist" { Task { await loadArt(); await applyLocal() } }
-            } else { problem = r.note ?? "더 불러올 수 없어요" }
+                if held != nil { Task { playHeld() } }
+            } else { held = nil; problem = r.note ?? "더 불러올 수 없어요" }
         } catch {
+            held = nil
             problem = "노트북에 연결할 수 없어요"
         }
     }
@@ -4178,7 +4332,7 @@ struct CoverImage: View {
 
     private func load() async {
         if let c = Self.cache.object(forKey: url as NSURL) { image = c; return }
-        image = nil
+        if url.scheme != "data" { image = nil }
         for attempt in 1...3 {
             if Task.isCancelled { return }
             if let res = try? await URLSession.shared.data(from: url),

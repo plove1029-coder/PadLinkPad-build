@@ -50,6 +50,8 @@ targets:
         NSLocationAlwaysAndWhenInUseUsageDescription: 앱이 꺼져 있어도 노트북이 가까이 있으면 알림을 보내려고 위치를 사용합니다. 위치를 기록하거나 보내지 않습니다.
         NSPhotoLibraryUsageDescription: 스크린샷을 찍으면 바로 붙여넣을 수 있게 클립보드에 넣습니다. 다른 사진은 읽거나 보내지 않습니다.
         NSAppleMusicUsageDescription: 음악 화면에 내 플레이리스트와 앨범 표지를 표시하려고 Apple Music 보관함을 읽습니다. 보관함을 바꾸거나 다른 곳으로 보내지 않습니다.
+        NSMicrophoneUsageDescription: 음악 검색에서 마이크를 누른 동안 말소리를 듣습니다. 녹음을 저장하지 않습니다.
+        NSSpeechRecognitionUsageDescription: 말한 내용을 글자로 바꾸어 음악을 검색합니다. 음성은 글자로 바꾸려고 Apple에 전송될 수 있습니다.
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
         UIBackgroundModes:
@@ -59,8 +61,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.plove.padlink
         TARGETED_DEVICE_FAMILY: "1,2"
-        MARKETING_VERSION: "1.63"
-        CURRENT_PROJECT_VERSION: "143"
+        MARKETING_VERSION: "1.64"
+        CURRENT_PROJECT_VERSION: "144"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         SWIFT_VERSION: "5.0"
         CODE_SIGNING_ALLOWED: "NO"

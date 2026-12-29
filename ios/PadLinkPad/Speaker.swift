@@ -31,8 +31,21 @@ final class Speaker: ObservableObject {
     }
     static var currentPort: String { AVAudioSession.sharedInstance().currentRoute.outputs.first?.portName ?? "" }
 
-    private func loadTrim() {
-        let p = Self.currentPort
+    private func loadTrim() { useRoute(AVAudioSession.sharedInstance().currentRoute.outputs.first) }
+
+    @Published private(set) var outType: AVAudioSession.Port?
+    private static let routeLine = DispatchQueue(label: "padlink.route", qos: .userInitiated)
+
+    private static func readRoute(_ then: @escaping (AVAudioSessionPortDescription?) -> Void) {
+        routeLine.async {
+            let out = AVAudioSession.sharedInstance().currentRoute.outputs.first
+            DispatchQueue.main.async { then(out) }
+        }
+    }
+
+    private func useRoute(_ out: AVAudioSessionPortDescription?) {
+        if outType != out?.portType { outType = out?.portType }
+        let p = out?.portName ?? ""
         guard p != trimPort else { return }
         trimPort = p
         let v = UserDefaults.standard.integer(forKey: Self.trimKey(p))
@@ -81,8 +94,10 @@ final class Speaker: ObservableObject {
             self?.trimsDirty = true
         }
         NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] _ in
-            self?.loadTrim()
-            self?.checkOutput()
+            Self.readRoute { out in
+                self?.useRoute(out)
+                self?.checkOutput(out)
+            }
         }
         NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             guard let self else { return }
@@ -118,8 +133,9 @@ final class Speaker: ObservableObject {
 
     func clearSendNote() { sendNote = "" }
 
-    private func checkOutput() {
-        let out = AVAudioSession.sharedInstance().currentRoute.outputs.first
+    private func checkOutput() { checkOutput(AVAudioSession.sharedInstance().currentRoute.outputs.first) }
+
+    private func checkOutput(_ out: AVAudioSessionPortDescription?) {
         let check = UserDefaults.standard.string(forKey: "checkOutput")
         let type = check == nil ? out?.portType : .airPlay
         let port = (check ?? out?.portName ?? "").replacingOccurrences(of: "\u{A0}", with: " ")
@@ -464,7 +480,7 @@ final class Speaker: ObservableObject {
     }
 
     private func tick() {
-        loadTrim()
+        Self.readRoute { [weak self] in self?.useRoute($0) }
         sendLine("Q \(ScreenReceiver.nowUs())")
         let heard = audio.heardDelayMs, need = audio.needMs
         let trim = UserDefaults.standard.integer(forKey: Self.laptopTrimKey)
