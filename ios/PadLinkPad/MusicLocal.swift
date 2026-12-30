@@ -5,8 +5,28 @@ final class MusicLocal: ObservableObject {
     static let shared = MusicLocal()
 
     @Published private(set) var playlists: [MPMediaPlaylist] = []
-    @Published private(set) var me: String?
+    @Published private(set) var me: String? = UserDefaults.standard.string(forKey: "musicMe")
     private var loading = false
+
+    @MainActor func learnName(from page: MusicWeb.Page) {
+        let cards = (page.sections ?? []).flatMap { $0.items }
+        func cut(_ s: String, _ tail: String) -> String? {
+            guard s.hasSuffix(tail) else { return nil }
+            let n = String(s.dropLast(tail.count)).trimmingCharacters(in: .whitespaces)
+            return n.isEmpty ? nil : n
+        }
+        let name = cards.lazy.compactMap { cut($0.sub, "님의 Apple Music") }.first
+            ?? cards.lazy.compactMap { cut($0.title, "의 스테이션") }.first
+        guard let name else { return }
+        keep(name)
+    }
+
+    @MainActor private func keep(_ name: String) {
+        guard me != name else { return }
+        me = name
+        UserDefaults.standard.set(name, forKey: "musicMe")
+        event("사이드바 프로필 이름을 받음")
+    }
 
     static func key(_ s: String) -> String {
         s.replacingOccurrences(of: "[‘’`´']", with: "'", options: .regularExpression)
@@ -44,7 +64,7 @@ final class MusicLocal: ObservableObject {
         }
         ranks = order
         playlists = found
-        me = name
+        if let name { keep(name) }
         event("기기 보관함: 플레이리스트 \(found.count)개, 만든 이 이름 \(name == nil ? "없음" : "있음")")
         readAt = modified
     }

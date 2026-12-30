@@ -188,7 +188,7 @@ enum MusicWeb {
     func loadHome(fresh: Bool = false, again: Bool = false) async throws -> MusicWeb.Page {
         if !fresh, !again, let h = home, h.pending != true, Date().timeIntervalSince(homeAt) < 600 { return h }
         let r = try await LaptopMusic.shared.call(fresh ? "HOME fresh" : "HOME", MusicWeb.Page.self)
-        if r.ok { home = r; homeAt = Date() }
+        if r.ok { home = r; homeAt = Date(); MusicLocal.shared.learnName(from: r) }
         return r
     }
 
@@ -771,7 +771,11 @@ private struct MusicTabsModern: View {
             }
             .ignoresSafeArea()
         }
-        .task(id: wide) { if wide { await MusicLocal.shared.load() } }
+        .task(id: wide) {
+            guard wide else { return }
+            await MusicLocal.shared.load()
+            if local.me == nil { _ = try? await MusicWebStore.shared.loadHome() }
+        }
         .modifier(MusicAccessoryMod(open: open))
     }
 }
