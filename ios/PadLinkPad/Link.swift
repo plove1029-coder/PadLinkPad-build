@@ -46,6 +46,9 @@ final class Link: NSObject, ObservableObject {
     private var rx = Data()
 
     private var lastChange = UIPasteboard.general.changeCount
+    var pulling = false
+    var seenChange: Int { lastChange }
+    func sawChange(_ n: Int) { lastChange = n }
     private var frontChange: Int?
     private var lastFromLaptop: String?
     private var timer: Timer?
@@ -411,7 +414,7 @@ final class Link: NSObject, ObservableObject {
                 self?.unlockedAt = Date()
             }
         }
-        guard UIApplication.shared.isProtectedDataAvailable else { return }
+        guard UIApplication.shared.isProtectedDataAvailable, !pulling else { return }
         let pb = UIPasteboard.general
         let justUnlocked = Date().timeIntervalSince(unlockedAt) < 3
         if !justUnlocked, UIApplication.shared.applicationState == .active || pb.changeCount > 0 { frontChange = pb.changeCount }
@@ -455,7 +458,7 @@ final class Link: NSObject, ObservableObject {
     }
 
 
-    private static let ownMark = "com.padlink.own-image"
+    static let ownMark = "com.padlink.own-image"
 
     static func ownImage(_ d: Data, type: String = "public.png") -> [String: Any] {
         [type: d, ownMark: Data([1])]
@@ -1499,7 +1502,7 @@ extension Link: CBPeripheralDelegate {
         bleOn = true
         let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
         let app = lanMode ? "PadLinkPhone" : "PadLinkPad"
-        let can = lanMode ? "" : ",\"drag\":2"
+        let can = lanMode ? "" : ",\"drag\":3"
         sendBle(type: Self.typeHello, text: "{\"app\":\"\(app)\",\"ver\":\"\(ver)\"\(can)}")
         if LanClient.shared.trusts(ble: p.identifier) { openBle(p); return }
         bleStatus("처음 보는 블루투스 기기라 노트북이 맞는지 확인하는 중", .connecting)

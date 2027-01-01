@@ -47,7 +47,7 @@ import UniformTypeIdentifiers
 
 
     func handle(_ o: [String: Any]) {
-        if DragPip.shared.handle(o) { return }
+        if DragPip.shared.handle(o) || DragGive.shared.handle(o) { return }
         guard let op = o["op"] as? String, let id = (o["id"] as? NSNumber)?.intValue else { return }
         if op == "end" {
             event("끌기(\(id)) 끝: \(o["how"] as? String ?? "?")")

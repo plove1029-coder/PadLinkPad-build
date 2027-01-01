@@ -173,7 +173,7 @@ enum MusicWeb {
     static let shared = MusicWebStore()
     private var pages: [String: (page: MusicWeb.Page, at: Date)] = [:]
     @Published private(set) var recentAdded: LaptopMusic.Page?
-    private var recentAsked = false
+    @Published private(set) var recentBusy = false
 
     func page(_ url: String, fresh: Bool = false) async throws -> MusicWeb.Page {
         if !fresh, let p = pages[url], Date().timeIntervalSince(p.at) < 600 { return p.page }
@@ -193,13 +193,53 @@ enum MusicWeb {
     }
 
     func loadRecentAdded() async {
-        guard !recentAsked else { return }
-        recentAsked = true
-        if let r = try? await LaptopMusic.shared.call("NAV \(LaptopMusic.b64("보관함\u{1f}최근 추가된 항목"))", LaptopMusic.Page.self), r.ok {
-            recentAdded = r
-        } else {
-            recentAsked = false
-        }
+        guard recentAdded == nil, !recentBusy else { return }
+        recentBusy = true
+        defer { recentBusy = false }
+        var n = 0
+        repeat {
+            if let r = try? await LaptopMusic.shared.call("NAV \(LaptopMusic.b64("보관함\u{1f}최근 추가된 항목"))", LaptopMusic.Page.self), r.ok {
+                recentAdded = r
+                return
+            }
+            n += 1
+        } while await MusicRetry.wait(n)
+    }
+
+    @Published private(set) var navBusy = false
+    @Published private(set) var navProblem = ""
+
+    func loadNav() async {
+        guard LaptopMusic.shared.nav.isEmpty, !navBusy else { return }
+        navBusy = true
+        navProblem = ""
+        defer { navBusy = false }
+        var why = ""
+        var n = 0
+        repeat {
+            do {
+                let r = try await LaptopMusic.shared.call("LIB", LaptopMusic.Nav.self)
+                if r.ok {
+                    LaptopMusic.shared.nav = r.items ?? []
+                    return
+                }
+                why = r.note ?? "보관함을 불러올 수 없어요"
+            } catch {
+                why = "노트북에 연결할 수 없어요. 같은 Wi-Fi인지 확인해 주세요"
+            }
+            n += 1
+        } while await MusicRetry.wait(n)
+        if !Task.isCancelled, LaptopMusic.shared.nav.isEmpty { navProblem = why }
+    }
+}
+
+enum MusicRetry {
+    private static let waits: [UInt64] = [3, 6, 12, 25, 45]
+
+    static func wait(_ n: Int) async -> Bool {
+        guard waits.indices.contains(n - 1) else { return false }
+        try? await Task.sleep(nanoseconds: waits[n - 1] * 1_000_000_000)
+        return !Task.isCancelled
     }
 }
 
@@ -294,6 +334,12 @@ extension View {
                 .toolbar(.hidden, for: .navigationBar)
         } else if on, #available(iOS 17.0, *) { self.toolbarTitleDisplayMode(.inlineLarge) }
         else { self.navigationBarTitleDisplayMode(.inline) }
+    }
+}
+
+extension View {
+    @ViewBuilder func musicPageTitle(wideBig: Bool, phoneBig: Bool) -> some View {
+        if phoneBig { self.navigationBarTitleDisplayMode(.large) } else { self.musicTabTitle(wideBig) }
     }
 }
 
@@ -445,10 +491,8 @@ struct MusicRoot: View {
         }
         .environment(\.musicClose, { dismiss() })
         .musicPlayer($showPlayer)
-        .task {
-            await loadNav()
-            await MusicWebStore.shared.loadRecentAdded()
-        }
+        .task { await MusicWebStore.shared.loadNav() }
+        .task { await MusicWebStore.shared.loadRecentAdded() }
         .onChange(of: shell.goRequest) { r in if r != nil, case .nav = pick { pick = .home } }
         .onAppear {
             music.watch(true)
@@ -483,10 +527,6 @@ struct MusicRoot: View {
         }
     }
 
-    @MainActor private func loadNav() async {
-        guard music.nav.isEmpty else { return }
-        if let r = try? await music.call("LIB", LaptopMusic.Nav.self), r.ok { music.nav = r.items ?? [] }
-    }
 }
 
 @available(iOS 18.0, *)
@@ -973,6 +1013,7 @@ struct MusicHomeTab: View {
     @State private var width: CGFloat = UIScreen.main.bounds.width
     @State private var problem = ""
     @State private var loading = false
+    @State private var retrying = false
     private var wide: Bool { size == .regular }
 
     private var recent: [LaptopMusic.Item] {
@@ -988,9 +1029,12 @@ struct MusicHomeTab: View {
                     ForEach(Array(sections.enumerated()), id: \.offset) { _, s in
                         MusicShelf(section: s, width: width)
                     }
-                } else if loading {
+                } else if loading, !retrying {
                     ProgressView().frame(maxWidth: .infinity).padding(.top, 80)
                 } else {
+                    if loading, problem.isEmpty {
+                        ProgressView().frame(maxWidth: .infinity).padding(.top, 20)
+                    }
                     if !problem.isEmpty {
                         MusicProblemRow(text: problem, busy: loading) { Task { await load(fresh: true) } }
                             .padding(.horizontal, MusicMetrics.lead(wide))
@@ -1036,20 +1080,35 @@ struct MusicHomeTab: View {
         guard !loading, !Task.isCancelled else { return }
         loading = store.home == nil
         problem = ""
-        defer { loading = false }
-        do {
-            var p = try await store.loadHome(fresh: fresh)
-            if !p.ok { problem = p.note ?? "노트북 Apple Music 홈을 불러올 수 없어요"; return }
-            var tries = 0
-            while p.pending == true, tries < 10 {
-                tries += 1
-                try await Task.sleep(nanoseconds: 3_000_000_000)
-                p = try await store.loadHome(fresh: false, again: true)
+        defer { loading = false; retrying = false }
+        var why = ""
+        var n = 0
+        repeat {
+            do {
+                var p = try await store.loadHome(fresh: fresh && n == 0)
+                if p.ok {
+                    problem = ""
+                    var tries = 0
+                    while p.pending == true, tries < 10 {
+                        tries += 1
+                        try await Task.sleep(nanoseconds: 3_000_000_000)
+                        p = try await store.loadHome(fresh: false, again: true)
+                    }
+                    return
+                }
+                why = p.note ?? "노트북 Apple Music 홈을 불러올 수 없어요"
+                problem = ""
+            } catch is CancellationError {
+                return
+            } catch {
+                why = "노트북에 연결할 수 없어요. 같은 Wi-Fi인지 확인해 주세요"
+                if store.home == nil, !Task.isCancelled { problem = why }
             }
-        } catch is CancellationError {
-        } catch {
-            if store.home == nil, !Task.isCancelled { problem = "노트북에 연결할 수 없어요. 같은 Wi-Fi인지 확인해 주세요" }
-        }
+            guard store.home == nil, !Task.isCancelled else { return }
+            retrying = true
+            n += 1
+        } while await MusicRetry.wait(n)
+        if store.home == nil, !Task.isCancelled { problem = why }
     }
 }
 
@@ -1081,6 +1140,15 @@ struct MusicLibraryTab: View {
                 ForEach(shell.nav.filter { $0.g == "보관함" }, id: \.self) { n in
                     NavigationLink(destination: MusicPageView(source: .nav(n.g, n.t), title: n.t)) { row(n.t, MusicBrowser.navSymbol(n)) }
                 }
+                if !store.navProblem.isEmpty, shell.nav.isEmpty, !store.navBusy {
+                    MusicProblemRow(text: store.navProblem) {
+                        Task { await store.loadNav() }
+                        Task { await store.loadRecentAdded() }
+                    }
+                } else if (shell.nav.isEmpty && store.navBusy) || (store.recentAdded == nil && store.recentBusy) {
+                    ProgressView().frame(maxWidth: .infinity).padding(.vertical, 12)
+                        .listRowSeparator(.hidden)
+                }
             }
             if let p = store.recentAdded, let items = p.items, !items.isEmpty {
                 Section {
@@ -1105,6 +1173,7 @@ struct MusicLibraryTab: View {
         .musicTabTitle(size != .regular, title: "보관함")
         .modifier(MusicToast())
         .task { await store.loadRecentAdded() }
+        .task { await store.loadNav() }
     }
 
     @ViewBuilder private func openDestination(_ p: LaptopMusic.Page) -> some View {
@@ -2118,6 +2187,36 @@ private struct WaitingMark: ViewModifier {
     let color: Color
     func body(content: Content) -> some View {
         content.opacity(on ? 0 : 1).overlay { if on { ProgressView().tint(color) } }
+    }
+}
+
+struct MusicPlayPair: View {
+    let waiting: Bool?
+    let play: () -> Void
+    let shuffle: () -> Void
+
+    var body: some View {
+        HStack(spacing: 14.7) {
+            key("재생", "play.fill", on: waiting == false, action: play)
+            key("임의 재생", "shuffle", on: waiting == true, action: shuffle)
+        }
+    }
+
+    private func key(_ name: String, _ symbol: String, on: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 6.3) {
+                Image(systemName: symbol).font(.system(size: 17.7, weight: .bold))
+                Text(name).font(.body.weight(.bold)).lineLimit(1)
+            }
+            .modifier(WaitingMark(on: on, color: .accentColor))
+            .foregroundColor(.accentColor)
+            .frame(maxWidth: .infinity)
+            .frame(height: 47.7)
+            .background(Color(.tertiarySystemFill), in: Capsule())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(name)
     }
 }
 
