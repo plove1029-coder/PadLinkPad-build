@@ -1032,14 +1032,7 @@ struct MusicHomeTab: View {
                 } else if loading, !retrying {
                     ProgressView().frame(maxWidth: .infinity).padding(.top, 80)
                 } else {
-                    if loading, problem.isEmpty {
-                        ProgressView().frame(maxWidth: .infinity).padding(.top, 20)
-                    }
-                    if !problem.isEmpty {
-                        MusicProblemRow(text: problem, busy: loading) { Task { await load(fresh: true) } }
-                            .padding(.horizontal, MusicMetrics.lead(wide))
-                            .padding(.top, 20)
-                    }
+                    waitingRows
                     historyShelf
                 }
                 Color.clear.frame(height: 24)
@@ -1053,6 +1046,17 @@ struct MusicHomeTab: View {
         .modifier(MusicToast())
         .onAppear { music.loadHistory() }
         .task { await load() }
+    }
+
+    @ViewBuilder private var waitingRows: some View {
+        if loading, problem.isEmpty {
+            ProgressView().frame(maxWidth: .infinity).padding(.top, 20)
+        }
+        if !problem.isEmpty {
+            MusicProblemRow(text: problem, busy: loading) { Task { await load(fresh: true) } }
+                .padding(.horizontal, MusicMetrics.lead(wide))
+                .padding(.top, 20)
+        }
     }
 
     @ViewBuilder private var historyShelf: some View {
@@ -1140,33 +1144,9 @@ struct MusicLibraryTab: View {
                 ForEach(shell.nav.filter { $0.g == "보관함" }, id: \.self) { n in
                     NavigationLink(destination: MusicPageView(source: .nav(n.g, n.t), title: n.t)) { row(n.t, MusicBrowser.navSymbol(n)) }
                 }
-                if !store.navProblem.isEmpty, shell.nav.isEmpty, !store.navBusy {
-                    MusicProblemRow(text: store.navProblem) {
-                        Task { await store.loadNav() }
-                        Task { await store.loadRecentAdded() }
-                    }
-                } else if (shell.nav.isEmpty && store.navBusy) || (store.recentAdded == nil && store.recentBusy) {
-                    ProgressView().frame(maxWidth: .infinity).padding(.vertical, 12)
-                        .listRowSeparator(.hidden)
-                }
+                waitingRow
             }
-            if let p = store.recentAdded, let items = p.items, !items.isEmpty {
-                Section {
-                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 12.3), GridItem(.flexible(), spacing: 12.3)], spacing: 20) {
-                        ForEach(items) { it in
-                            Button { target = it; go = true } label: {
-                                MusicGridCell(title: it.t, sub: it.s, explicit: it.e == true, art: it.a)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .listRowSeparator(.hidden)
-                    .listRowInsets(EdgeInsets(top: 4, leading: 20, bottom: 4, trailing: 20))
-                    .background(NavigationLink(destination: openDestination(p), isActive: $go) { EmptyView() }.hidden())
-                } header: {
-                    Text("최근 추가된 항목").font(.title2.weight(.bold)).foregroundColor(.primary).textCase(nil)
-                }
-            }
+            recentSection
         }
         .listStyle(.plain)
         .navigationTitle("보관함")
@@ -1174,6 +1154,47 @@ struct MusicLibraryTab: View {
         .modifier(MusicToast())
         .task { await store.loadRecentAdded() }
         .task { await store.loadNav() }
+    }
+
+    private var waiting: Bool {
+        if shell.nav.isEmpty && store.navBusy { return true }
+        return store.recentAdded == nil && store.recentBusy
+    }
+
+    @ViewBuilder private var waitingRow: some View {
+        if !store.navProblem.isEmpty, shell.nav.isEmpty, !store.navBusy {
+            MusicProblemRow(text: store.navProblem) {
+                Task { await store.loadNav() }
+                Task { await store.loadRecentAdded() }
+            }
+        } else if waiting {
+            ProgressView().frame(maxWidth: .infinity).padding(.vertical, 12)
+                .listRowSeparator(.hidden)
+        }
+    }
+
+    @ViewBuilder private var recentSection: some View {
+        if let p = store.recentAdded, let items = p.items, !items.isEmpty {
+            Section {
+                recentGrid(p, items)
+            } header: {
+                Text("최근 추가된 항목").font(.title2.weight(.bold)).foregroundColor(.primary).textCase(nil)
+            }
+        }
+    }
+
+    private func recentGrid(_ p: LaptopMusic.Page, _ items: [LaptopMusic.Item]) -> some View {
+        LazyVGrid(columns: [GridItem(.flexible(), spacing: 12.3), GridItem(.flexible(), spacing: 12.3)], spacing: 20) {
+            ForEach(items) { it in
+                Button { target = it; go = true } label: {
+                    MusicGridCell(title: it.t, sub: it.s, explicit: it.e == true, art: it.a)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .listRowSeparator(.hidden)
+        .listRowInsets(EdgeInsets(top: 4, leading: 20, bottom: 4, trailing: 20))
+        .background(NavigationLink(destination: openDestination(p), isActive: $go) { EmptyView() }.hidden())
     }
 
     @ViewBuilder private func openDestination(_ p: LaptopMusic.Page) -> some View {

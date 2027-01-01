@@ -4041,14 +4041,17 @@ struct MusicPageView: View {
         ScrollViewReader { proxy in
             list
                 .environment(\.musicIndexed, !marks.isEmpty)
-                .overlay(alignment: .trailing) {
-                    if marks.count > 1 {
-                        LetterIndex(letters: marks.map { $0.t }) { l in
-                            if let m = marks.first(where: { $0.t == l }) { proxy.scrollTo(m.id, anchor: .top) }
-                        }
-                        .padding(.vertical, 8)
-                    }
-                }
+                .overlay(alignment: .trailing) { letterBar(marks, proxy) }
+        }
+    }
+
+    @ViewBuilder private func letterBar(_ marks: [(t: String, id: Int)], _ proxy: ScrollViewProxy) -> some View {
+        if marks.count > 1 {
+            let names: [String] = marks.map { $0.t }
+            LetterIndex(letters: names) { (l: String) in
+                if let m = marks.first(where: { $0.t == l }) { proxy.scrollTo(m.id, anchor: .top) }
+            }
+            .padding(.vertical, 8)
         }
     }
 
@@ -4058,8 +4061,17 @@ struct MusicPageView: View {
         music.playAll(ctx: p.ctx ?? "", shuffle: shuffle, first: items.first { $0.k == "song" }, cover: cover) { allWaiting = nil }
     }
 
-    private var list: some View {
+    private var rows: some View {
         List {
+            topRows
+            mainSection
+            fullAlbumSection
+            footerSection
+            relatedSection
+        }
+    }
+
+    @ViewBuilder private var topRows: some View {
             if phoneList, let p = page, p.head == nil, p.all == true {
                 MusicPlayPair(waiting: allWaiting, play: { playWhole(p, shuffle: false) }, shuffle: { playWhole(p, shuffle: true) })
                     .listRowSeparator(.hidden)
@@ -4073,10 +4085,20 @@ struct MusicPageView: View {
                     }
                 }
             }
+    }
+
+    private var mainSection: some View {
             Section {
                 if let p = page, let h = p.head {
                     header(p, h)
                 }
+                openingRow
+                itemRows
+                moreRow
+            }
+    }
+
+    @ViewBuilder private var openingRow: some View {
                 if loading && items.isEmpty {
                     if wide {
                         ProgressView().frame(maxWidth: .infinity).padding(.top, 80)
@@ -4089,14 +4111,28 @@ struct MusicPageView: View {
                         }
                     }
                 }
+    }
+
+    @ViewBuilder private var itemRows: some View {
                 if gridMode {
                     ForEach(gridRows) { row in gridLine(row) }
                 } else {
-                    MusicItems(ctx: page?.ctx ?? "", items: shownItems, numbered: page?.head?.k == "album",
-                               rowBackground: deepTop.map { _ in Color.clear }, hideLastLine: !footer.isEmpty && end, padList: padList,
-                               tableWidth: tableWidth, hold: early ? { hold($0, $1) } : nil, waiting: held?.item.i,
-                               cover: cover, by: headArtist, album: page?.head?.t ?? "")
+                    songRows
                 }
+    }
+
+    private var songRows: some View {
+        let ctx: String = page?.ctx ?? ""
+        let album: String = page?.head?.t ?? ""
+        let numbered: Bool = page?.head?.k == "album"
+        let back: Color? = deepTop == nil ? nil : Color.clear
+        let hideLast: Bool = !footer.isEmpty && end
+        let keep: ((LaptopMusic.Item, LaptopMusic.PlayHow) -> Void)? = early ? { hold($0, $1) } : nil
+        return MusicItems(ctx: ctx, items: shownItems, numbered: numbered, rowBackground: back, hideLastLine: hideLast, padList: padList,
+                          tableWidth: tableWidth, hold: keep, waiting: held?.item.i, cover: cover, by: headArtist, album: album)
+    }
+
+    @ViewBuilder private var moreRow: some View {
                 if (fresh || early && page?.head?.k != "album") && !end && problem.isEmpty {
                     HStack(spacing: 12) {
                         ProgressView().frame(minWidth: 28)
@@ -4106,7 +4142,9 @@ struct MusicPageView: View {
                     .id("\(items.count) \(fresh)")
                     .listRowBackground(deepTop.map { _ in Color.clear })
                 }
-            }
+    }
+
+    @ViewBuilder private var fullAlbumSection: some View {
             if let u = fullAlbum {
                 Section {
                     NavigationLink(destination: MusicWebPage(url: u, title: page?.head?.t ?? title)) {
@@ -4117,6 +4155,9 @@ struct MusicPageView: View {
                     .listRowBackground(deepTop.map { _ in Color.clear })
                 }
             }
+    }
+
+    @ViewBuilder private var footerSection: some View {
             if end, !footer.isEmpty {
                 Section {
                     VStack(alignment: .leading, spacing: 0) {
@@ -4134,6 +4175,9 @@ struct MusicPageView: View {
                     .listRowBackground(deepTop.map { _ in Color.clear })
                 }
             }
+    }
+
+    @ViewBuilder private var relatedSection: some View {
             if end, !related.isEmpty {
                 Section {
                     ForEach(Array(related.enumerated()), id: \.offset) { _, s in
@@ -4148,7 +4192,10 @@ struct MusicPageView: View {
                         .listRowBackground(deep)
                 }
             }
-        }
+    }
+
+    private var dressed: some View {
+        rows
         .listStyle(.plain)
         .background(NavigationLink(destination: gridDestination, isActive: $gridGo) { EmptyView() }.hidden())
         .hideListBackground(deepTop != nil)
@@ -4157,14 +4204,19 @@ struct MusicPageView: View {
         .sheet(item: Binding(get: { shareURL.map { ShareItem(url: $0) } }, set: { if $0 == nil { shareURL = nil } })) { s in
             ShareSheet(items: [s.url])
         }
-        .toolbar {
-            ToolbarItemGroup(placement: .navigationBarTrailing) {
+    }
+
+    @ViewBuilder private var barButtons: some View {
                 if let p = page, p.head == nil, p.all == true, !phoneList {
                     Button { music.playAll(ctx: p.ctx ?? "", shuffle: false, first: items.first { $0.k == "song" }, cover: cover) } label: { Image(systemName: "play.fill") }
                         .accessibilityLabel("재생")
                     Button { music.playAll(ctx: p.ctx ?? "", shuffle: true) } label: { Image(systemName: "shuffle") }
                         .accessibilityLabel("임의 재생")
                 }
+                shareButtons
+    }
+
+    @ViewBuilder private var shareButtons: some View {
                 if let u = webURL, let url = URL(string: u) {
                     Button { shareURL = url } label: { Image(systemName: "square.and.arrow.up") }
                         .accessibilityLabel("공유")
@@ -4178,6 +4230,11 @@ struct MusicPageView: View {
                     Button {} label: { Image(systemName: "ellipsis") }.disabled(true)
                         .accessibilityLabel("더 보기")
                 } else if padList, let p = page {
+                    padListButtons(p)
+                }
+    }
+
+    @ViewBuilder private func padListButtons(_ p: LaptopMusic.Page) -> some View {
                     if let url = localShare {
                         Button { shareURL = url } label: { Image(systemName: "square.and.arrow.up") }
                             .accessibilityLabel("공유")
@@ -4188,8 +4245,12 @@ struct MusicPageView: View {
                     } label: { Image(systemName: "ellipsis") }
                     .disabled(p.ctx == nil)
                     .accessibilityLabel("더 보기")
-                }
-            }
+    }
+
+    private var tinted: some View {
+        dressed
+        .toolbar {
+            ToolbarItemGroup(placement: .navigationBarTrailing) { barButtons }
         }
         .onAppear { if padList { MusicTint.shared.sidebar = deep } }
         .onChange(of: coverHex) { _ in if padList { MusicTint.shared.sidebar = deep } }
@@ -4199,6 +4260,10 @@ struct MusicPageView: View {
             heldAll = nil
             if padList { MusicTint.shared.sidebar = nil }
         }
+    }
+
+    private var list: some View {
+        tinted
         .modifier(WidthReader(width: $width))
         .navigationTitle(barTitle)
         .musicPageTitle(wideBig: bigTitle, phoneBig: phoneList)
