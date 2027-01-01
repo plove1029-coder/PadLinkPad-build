@@ -407,6 +407,8 @@ final class Link: NSObject, ObservableObject {
     private var unlockedAt = Date.distantPast
     private var unlockObserver: NSObjectProtocol?
 
+    private var keepOnce = false
+
     private func checkPasteboard() {
         if unlockObserver == nil {
             unlockObserver = NotificationCenter.default.addObserver(
@@ -422,6 +424,10 @@ final class Link: NSObject, ObservableObject {
         if let l = late, l.front == pb.changeCount, lateTries < 5 {
             lateTries += 1
             putLate()
+        }
+        if keepOnce, connected, !justUnlocked, pb.changeCount == lastChange {
+            keepOnce = false
+            ClipKeep.shared.readOnce()
         }
         guard pb.changeCount != lastChange else { return }
         let was = lastChange
@@ -1507,6 +1513,7 @@ extension Link: CBPeripheralDelegate {
         failsBeforeReady = 0
         pairingPaused = false
         bleOn = true
+        keepOnce = !lanMode
         let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
         let app = lanMode ? "PadLinkPhone" : "PadLinkPad"
         let can = lanMode ? "" : ",\"drag\":4"

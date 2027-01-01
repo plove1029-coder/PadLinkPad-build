@@ -8,6 +8,7 @@ final class ClipKeep {
     private enum Content {
         case item([String: Any])
         case files([NSItemProvider])
+        case empty
     }
 
     private var content: Content?
@@ -19,6 +20,16 @@ final class ClipKeep {
     private var size = 0
 
     var ready: Bool { content != nil && count == UIPasteboard.general.changeCount }
+
+    func noteEmpty() {
+        if !ready, UIPasteboard.general.numberOfItems == 0 { set(.empty, local: true) }
+    }
+
+    func readOnce() {
+        let pb = UIPasteboard.general
+        guard !ready, pb.hasStrings || pb.hasImages, !pb.types.contains("com.apple.is-remote-clipboard") else { return }
+        read()
+    }
 
     func put(_ item: [String: Any], local: Bool) {
         let bytes = item.values.reduce(0) { $0 + (($1 as? Data)?.count ?? ($1 as? String)?.utf8.count ?? 0) }
@@ -83,6 +94,7 @@ final class ClipKeep {
         switch content {
         case .item(let item): pb.setItems([item], options: local ? [.localOnly: true] : [:])
         case .files(let files): pb.setItemProviders(files, localOnly: true, expirationDate: nil)
+        case .empty: pb.items = []
         case nil: return false
         }
         let now = pb.changeCount

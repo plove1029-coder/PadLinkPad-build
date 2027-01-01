@@ -39,6 +39,7 @@ import UniformTypeIdentifiers
         giving = false
         self.ahead = ahead
         taken = false
+        if ahead, UIApplication.shared.isProtectedDataAvailable { ClipKeep.shared.noteEmpty() }
         guard !ahead || ClipKeep.shared.ready else {
             watching = false
             answer(me, ["state": "nokeep"])
