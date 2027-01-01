@@ -166,14 +166,21 @@ final class PipKeeper: NSObject, ObservableObject {
     }
 
     private var drawn: (key: String, pixel: CVPixelBuffer)?
+    var carried: UIImage? {
+        didSet {
+            carriedNo += 1
+            render()
+        }
+    }
+    private var carriedNo = 0
     private func render() {
         guard let displayLayer else { return }
         let on = connected()
         let half = on && wifiBad()
         let text = statusText()
-        let key = "\(on)\(half)\(text)"
+        let key = carried == nil ? "\(on)\(half)\(text)" : "끄는 그림 \(carriedNo)"
         if drawn?.key != key {
-            guard let pixel = Self.pixelBuffer(from: picture(text, on: on, half: half)) else { log("PIP 그림 버퍼 만들기 실패"); return }
+            guard let pixel = Self.pixelBuffer(from: carried ?? picture(text, on: on, half: half)) else { log("PIP 그림 버퍼 만들기 실패"); return }
             drawn = (key, pixel)
         }
         guard let pixel = drawn?.pixel, let buffer = Self.sampleBuffer(pixel) else { log("PIP 그림 버퍼 만들기 실패"); return }

@@ -1227,6 +1227,22 @@ final class Link: NSObject, ObservableObject {
                     isText: true, front: frontChange, at: Date()), seen: seen, before: before)
     }
 
+    func putDropped(_ items: [NSItemProvider]) -> Bool {
+        for p in items {
+            p.registerDataRepresentation(forTypeIdentifier: Self.ownMark, visibility: .all) { done in
+                done(Data([1]), nil)
+                return nil
+            }
+        }
+        let pb = UIPasteboard.general, before = pb.changeCount
+        pb.setItemProviders(items, localOnly: true, expirationDate: nil)
+        lastChange = pb.changeCount
+        late = nil
+        guard lastChange != before else { return false }
+        frontChange = lastChange
+        return true
+    }
+
     private func deliver(type: UInt8, text: String) {
         switch type {
         case Self.typeClipboard:
@@ -1483,7 +1499,7 @@ extension Link: CBPeripheralDelegate {
         bleOn = true
         let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
         let app = lanMode ? "PadLinkPhone" : "PadLinkPad"
-        let can = lanMode ? "" : ",\"drag\":1"
+        let can = lanMode ? "" : ",\"drag\":2"
         sendBle(type: Self.typeHello, text: "{\"app\":\"\(app)\",\"ver\":\"\(ver)\"\(can)}")
         if LanClient.shared.trusts(ble: p.identifier) { openBle(p); return }
         bleStatus("처음 보는 블루투스 기기라 노트북이 맞는지 확인하는 중", .connecting)

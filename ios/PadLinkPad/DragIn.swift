@@ -47,6 +47,7 @@ import UniformTypeIdentifiers
 
 
     func handle(_ o: [String: Any]) {
+        if DragPip.shared.handle(o) { return }
         guard let op = o["op"] as? String, let id = (o["id"] as? NSNumber)?.intValue else { return }
         if op == "end" {
             event("끌기(\(id)) 끝: \(o["how"] as? String ?? "?")")
@@ -235,7 +236,7 @@ import UniformTypeIdentifiers
         return String(decoding: try Data(contentsOf: file), as: UTF8.self)
     }
 
-    nonisolated fileprivate static func download(id: Int, n: Int, name: String) async throws -> URL {
+    nonisolated static func download(id: Int, n: Int, name: String) async throws -> URL {
         let dir = root.appendingPathComponent("\(id)-\(n)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let url = dir.appendingPathComponent(name)
@@ -252,7 +253,7 @@ import UniformTypeIdentifiers
         }
     }
 
-    nonisolated private static func sweep() {
+    nonisolated static func sweep() {
         let fm = FileManager.default
         for d in (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.creationDateKey])) ?? [] {
             let made = (try? d.resourceValues(forKeys: [.creationDateKey]))?.creationDate ?? Date()
