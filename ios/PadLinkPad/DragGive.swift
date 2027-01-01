@@ -14,31 +14,48 @@ import UniformTypeIdentifiers
     private var task: Task<Void, Never>?
     private var swallowUntil: Date?
     private var giving = false
+    private var ahead = false
+    private var taken = false
+    private var copiedAs: Int?
     private var watching = false { didSet { Link.shared?.pulling = watching } }
 
     func handle(_ o: [String: Any]) -> Bool {
         guard let op = o["op"] as? String, let from = (o["id"] as? NSNumber)?.intValue else { return false }
         switch op {
-        case "pull": begin(from)
+        case "pull": begin(from, ahead: o["ahead"] as? Bool ?? false)
+        case "take": if from == id { taken = true }
         case "pullend": if from == id { end(keep: o["keep"] as? Bool ?? true) }
         default: return false
         }
         return true
     }
 
-    private func begin(_ me: Int) {
+    private func begin(_ me: Int, ahead: Bool) {
         task?.cancel()
+        putBack()
         id = me
         base = UIPasteboard.general.changeCount
         swallowUntil = nil
         giving = false
+        self.ahead = ahead
+        taken = false
+        guard !ahead || ClipKeep.shared.ready else {
+            watching = false
+            answer(me, ["state": "nokeep"])
+            return
+        }
         watching = true
         answer(me, ["state": "ready"])
         task = Task { await self.watch(me) }
     }
 
     private func end(keep: Bool) {
-        if keep {
+        if ahead, giving { return }
+        if ahead, copiedAs != nil {
+            task?.cancel()
+            putBack()
+            watching = false
+        } else if keep {
             task?.cancel()
             watching = false
         } else if giving {
@@ -69,6 +86,10 @@ import UniformTypeIdentifiers
                 } else if now == Link.shared?.seenChange || types.contains(Link.ownMark) || types.contains("com.apple.is-remote-clipboard") {
                     base = now
                     emptySince = nil
+                } else if ahead {
+                    Link.shared?.sawChange(now)
+                    await giveAhead(me, pb, now)
+                    return
                 } else {
                     Link.shared?.sawChange(now)
                     giving = true
@@ -85,6 +106,46 @@ import UniformTypeIdentifiers
             try? await Task.sleep(nanoseconds: 100_000_000)
         }
         if id == me { watching = false }
+    }
+
+
+    private func giveAhead(_ me: Int, _ pb: UIPasteboard, _ now: Int) async {
+        copiedAs = now
+        let isText = (pb.hasStrings || pb.hasURLs) && !pb.itemProviders.contains { Self.isFolder($0) || Self.fileType($0) != nil }
+        if swallowUntil != nil || !isText {
+            putBack()
+            watching = false
+            if swallowUntil == nil { fail(me, "kind") }
+            return
+        }
+        answer(me, ["state": "copied"])
+        let limit = Date().addingTimeInterval(30)
+        while !taken, !Task.isCancelled, id == me, Date() < limit {
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+        guard !Task.isCancelled, id == me else { return }
+        guard taken, pb.changeCount == now else {
+            putBack()
+            watching = false
+            fail(me, "late")
+            return
+        }
+        giving = true
+        if let s = pb.string ?? pb.url?.absoluteString, !s.isEmpty { answer(me, ["state": "text", "text": s]) } else { fail(me, "unread") }
+        putBack()
+        let back = pb.changeCount
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+            guard let self, self.id == me, self.watching else { return }
+            if UIPasteboard.general.changeCount != back { ClipKeep.shared.restore() }
+            self.watching = false
+        }
+    }
+
+    private func putBack() {
+        guard let n = copiedAs else { return }
+        copiedAs = nil
+        guard UIPasteboard.general.changeCount == n else { return }
+        event("끌어가기(\(id)): 클립보드를 되돌림 \(ClipKeep.shared.restore() ? "됨" : "안 됨")")
     }
 
 

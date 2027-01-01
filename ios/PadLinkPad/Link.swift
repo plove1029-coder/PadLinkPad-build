@@ -438,6 +438,7 @@ final class Link: NSObject, ObservableObject {
             return
         }
         if types.contains(Self.ownMark) {
+            ClipKeep.shared.moved(from: was)
             event("\(me) 클립보드: PadLink가 넣은 사진이라 안 읽음(\(was) → \(lastChange))")
             return
         }
@@ -451,6 +452,7 @@ final class Link: NSObject, ObservableObject {
             return
         }
         if bg { log("뒤에서 \(me) 클립보드 읽음") }
+        ClipKeep.shared.read()
         guard !s.isEmpty, s != lastFromLaptop else { return }
         send(type: Self.typeClipboard, text: s)
         log("\(me) 클립보드 보냄(\(s.count)자)")
@@ -585,6 +587,7 @@ final class Link: NSObject, ObservableObject {
             activity("클립보드를 읽을 수 없어요. 설정 › PadLink › 다른 앱에서 붙여넣기를 허용으로 바꿔 주세요", error: true, text: true)
             return
         }
+        ClipKeep.shared.read()
         sendImage(d)
     }
 
@@ -984,6 +987,7 @@ final class Link: NSObject, ObservableObject {
         if x.kind == "img" {
             UIPasteboard.general.setItems([Self.ownImage(x.data, type: x.fmt == "jpeg" ? "public.jpeg" : "public.png")], options: [.localOnly: true])
             lastChange = UIPasteboard.general.changeCount
+            ClipKeep.shared.put(Self.ownImage(x.data, type: x.fmt == "jpeg" ? "public.jpeg" : "public.png"), local: true)
             if let id = askedImage, pendingImage == id { pendingImage = nil }
             askedImage = nil
             event("노트북 사진 받음(블루투스, \(speed))")
@@ -1179,12 +1183,13 @@ final class Link: NSObject, ObservableObject {
     private var late: Late?
     private var lateTries = 0
 
-    private func settle(_ l: Late, seen: Int, before: Int) {
+    private func settle(_ l: Late, seen: Int, before: Int, local: Bool = true) {
         let ok = lastChange != before
         let nums = ok ? "" : ", 번호 앞에서 \(Self.num(l.front))·감시 \(seen)·지금 \(before)"
         event("노트북 \(l.name) 받음(\(l.size), \(Self.appState())\(nums)) — 넣기 \(ok ? "됨" : "안 됨")")
         if ok {
             frontChange = lastChange
+            ClipKeep.shared.put(l.item, local: local)
             activity(l.done, text: l.isText)
         } else {
             if late == nil { late = l; lateTries = 0 }
@@ -1215,6 +1220,7 @@ final class Link: NSObject, ObservableObject {
         guard ok else { return }
         late = nil
         frontChange = lastChange
+        ClipKeep.shared.put(l.item, local: true)
         if let d = l.item["public.png"] as? Data { lastImage = (d, Date()) }
         activity(l.done, text: l.isText)
     }
@@ -1243,6 +1249,7 @@ final class Link: NSObject, ObservableObject {
         late = nil
         guard lastChange != before else { return false }
         frontChange = lastChange
+        ClipKeep.shared.put(files: items)
         return true
     }
 
@@ -1256,7 +1263,7 @@ final class Link: NSObject, ObservableObject {
             late = nil
             settle(Late(item: ["public.utf8-plain-text": text], name: "클립보드", size: "\(text.count)자",
                         done: "텍스트를 받았어요 (\(text.count)자)", failed: "텍스트를 받지 못했어요",
-                        isText: true, front: frontChange, at: Date()), seen: seen, before: before)
+                        isText: true, front: frontChange, at: Date()), seen: seen, before: before, local: false)
         case Self.typeHello:
             log("노트북 hello: \(text)")
         case Self.typeDiag:
@@ -1502,7 +1509,7 @@ extension Link: CBPeripheralDelegate {
         bleOn = true
         let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
         let app = lanMode ? "PadLinkPhone" : "PadLinkPad"
-        let can = lanMode ? "" : ",\"drag\":3"
+        let can = lanMode ? "" : ",\"drag\":4"
         sendBle(type: Self.typeHello, text: "{\"app\":\"\(app)\",\"ver\":\"\(ver)\"\(can)}")
         if LanClient.shared.trusts(ble: p.identifier) { openBle(p); return }
         bleStatus("처음 보는 블루투스 기기라 노트북이 맞는지 확인하는 중", .connecting)

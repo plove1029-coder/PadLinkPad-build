@@ -58,6 +58,7 @@ final class ScreenshotCopier: NSObject, PHPhotoLibraryChangeObserver {
                 let type = uti ?? "public.png"
                 let item: [String: Any] = Link.laptopOpens(data) ? Link.ownImage(data, type: type) : [type: data]
                 UIPasteboard.general.setItems([item], options: [.localOnly: true])
+                ClipKeep.shared.put(item, local: true)
                 let wait = a.creationDate.map { String(format: "%.1f", Date().timeIntervalSince($0)) } ?? "?"
                 event("스크린샷을 클립보드에 넣음(찍은 뒤 \(wait)초, \(data.count / 1024)KB, \(uti ?? "?"))")
                 self.onCopied?(data)
