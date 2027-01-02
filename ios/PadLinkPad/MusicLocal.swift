@@ -156,14 +156,7 @@ final class MusicLocal: ObservableObject {
     static func rows(ofAlbum title: String, by who: String, whole: Bool) async -> [LaptopMusic.Item]? {
         guard MPMediaLibrary.authorizationStatus() == .authorized else { return nil }
         return await Task.detached { () -> [LaptopMusic.Item]? in
-            let query = MPMediaQuery.albums()
-            query.addFilterPredicate(MPMediaPropertyPredicate(value: title, forProperty: MPMediaItemPropertyAlbumTitle))
-            let singer = firstArtist(who)
-            let hits: [MPMediaItemCollection] = (query.collections ?? []).filter { c in
-                guard let m = c.representativeItem else { return false }
-                return firstArtist(m.albumArtist ?? m.artist ?? "") == singer
-            }
-            guard hits.count == 1, let album = hits.first else { return nil }
+            guard let album = findAlbum(title, by: who) else { return nil }
             let songs: [MPMediaItem] = album.items.filter { $0.mediaType.contains(.music) }
                 .sorted { $0.albumTrackNumber < $1.albumTrackNumber }
             let numbers: [Int] = songs.map { $0.albumTrackNumber }
@@ -180,6 +173,43 @@ final class MusicLocal: ObservableObject {
         }.value
     }
 
+    private static func findAlbum(_ title: String, by who: String) -> MPMediaItemCollection? {
+        let query = MPMediaQuery.albums()
+        query.addFilterPredicate(MPMediaPropertyPredicate(value: title, forProperty: MPMediaItemPropertyAlbumTitle))
+        let singer = firstArtist(who)
+        let hits: [MPMediaItemCollection] = (query.collections ?? []).filter { c in
+            guard let m = c.representativeItem else { return false }
+            return firstArtist(m.albumArtist ?? m.artist ?? "") == singer
+        }
+        return hits.count == 1 ? hits.first : nil
+    }
+
+    private static func year(_ m: MPMediaItem) -> Int? {
+        if let d = m.releaseDate { return Calendar(identifier: .gregorian).component(.year, from: d) }
+        guard let n = m.value(forProperty: "year") as? NSNumber, n.intValue > 0 else { return nil }
+        return n.intValue
+    }
+
+    static func meta(ofAlbum title: String, by who: String) async -> String? {
+        guard MPMediaLibrary.authorizationStatus() == .authorized else { return nil }
+        return await Task.detached { () -> String? in
+            guard let m = findAlbum(title, by: who)?.representativeItem, let genre = m.genre, !genre.isEmpty else { return nil }
+            guard let y = year(m) else { return genre }
+            return "\(genre) · \(y)년"
+        }.value
+    }
+
+    static func years(of albums: [LaptopMusic.Item], by who: String) async -> [Int: Int] {
+        guard MPMediaLibrary.authorizationStatus() == .authorized else { return [:] }
+        return await Task.detached { () -> [Int: Int] in
+            var out: [Int: Int] = [:]
+            for x in albums {
+                if let m = findAlbum(x.t, by: who)?.representativeItem, let y = year(m) { out[x.i] = y }
+            }
+            return out
+        }.value
+    }
+
     private static func clock(_ time: TimeInterval) -> String? {
         let secs = Int(time)
         guard secs > 0 else { return nil }
@@ -191,7 +221,7 @@ final class MusicLocal: ObservableObject {
         key(a.t) == key(b.t) && firstArtist(a.s) == firstArtist(b.s)
     }
 
-    static func enrich(_ items: [LaptopMusic.Item], with list: MPMediaPlaylist) async -> [LaptopMusic.Item] {
+    static func enrich(_ items: [LaptopMusic.Item], with list: MPMediaPlaylist, pixels: CGFloat = 96) async -> [LaptopMusic.Item] {
         let songs = list.items
         return await Task.detached { () -> [LaptopMusic.Item] in
             let titles: [String] = songs.map { key($0.title ?? "") }
@@ -211,7 +241,7 @@ final class MusicLocal: ObservableObject {
                 let m = songs[at]
                 var y = x
                 if let d = clock(m.playbackDuration) { y.d = d }
-                if let img = m.artwork?.image(at: CGSize(width: 96, height: 96)),
+                if let img = m.artwork?.image(at: CGSize(width: pixels, height: pixels)),
                    let jpg = img.jpegData(compressionQuality: 0.8) {
                     y.a = "data:image/jpeg;base64," + jpg.base64EncodedString()
                 }

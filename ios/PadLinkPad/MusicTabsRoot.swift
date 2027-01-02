@@ -681,26 +681,7 @@ private struct MusicTabsModern: View {
     }
     private func place(_ p: MusicRoot.Pick) -> some View { BarPlaceReader(live: pick == p, folded: $folded) }
     private var libItems: [LaptopMusic.NavItem] { shell.nav.filter { $0.g == "보관함" } }
-    private var lists: [LaptopMusic.NavItem] {
-        let pinned = ["모든 플레이리스트", "즐겨찾는 노래"]
-        func group(_ t: String) -> Int {
-            guard let c = t.unicodeScalars.first else { return 3 }
-            if (0xAC00...0xD7A3).contains(c.value) || (0x3131...0x318E).contains(c.value) { return 1 }
-            return CharacterSet.letters.contains(c) ? 2 : 3
-        }
-        let all: [LaptopMusic.NavItem] = shell.nav.filter { $0.g == "플레이리스트" }
-        var ranks: [String: Int] = [:]
-        if !local.playlists.isEmpty { for n in all { ranks[n.t] = local.rank(n.t) } }
-        return all.sorted { a, b in
-            let pa = pinned.firstIndex(of: a.t) ?? 9, pb = pinned.firstIndex(of: b.t) ?? 9
-            if pa != pb { return pa < pb }
-            let ra = ranks[a.t] ?? Int.max, rb = ranks[b.t] ?? Int.max
-            if ra != rb { return ra < rb }
-            let ga = group(a.t), gb = group(b.t)
-            if ga != gb { return ga < gb }
-            return a.t.localizedCaseInsensitiveCompare(b.t) == .orderedAscending
-        }
-    }
+    private var lists: [LaptopMusic.NavItem] { MusicListOrder.sorted(shell.nav, local) }
 
     private var picking: Binding<MusicRoot.Pick> {
         Binding(get: { pick }, set: { new in
@@ -1129,7 +1110,26 @@ struct MusicLibraryTab: View {
             Image(systemName: symbol).font(.title2).foregroundStyle(.primary).frame(width: 22).accessibilityHidden(true)
             Text(t).font(.body)
         }
-        .frame(minHeight: 40)
+        .frame(minHeight: phone ? 51.5 : 40)
+    }
+
+    private let phone = PadLinkPadApp.isPhone
+    private var rowInsets: EdgeInsets? {
+        guard phone else { return nil }
+        let side = MusicRowInsets.lead(false)
+        return EdgeInsets(top: 0, leading: side, bottom: 0, trailing: side)
+    }
+    private var shelves: [LaptopMusic.NavItem] {
+        shell.nav.filter { $0.g == "보관함" && !(phone && $0.t == "최근 추가된 항목") }
+    }
+
+    @ViewBuilder private var shelfRows: some View {
+        NavigationLink(destination: MusicPlaylistList()) { row("플레이리스트", "music.note.list") }
+            .listRowInsets(rowInsets)
+        ForEach(shelves, id: \.self) { n in
+            NavigationLink(destination: MusicPageView(source: .nav(n.g, n.t), title: n.t)) { row(n.t, MusicBrowser.navSymbol(n)) }
+                .listRowInsets(rowInsets)
+        }
     }
 
     var body: some View {
@@ -1140,10 +1140,7 @@ struct MusicLibraryTab: View {
                     .listRowSeparator(.hidden)
             }
             Section {
-                NavigationLink(destination: MusicPlaylistList()) { row("플레이리스트", "music.note.list") }
-                ForEach(shell.nav.filter { $0.g == "보관함" }, id: \.self) { n in
-                    NavigationLink(destination: MusicPageView(source: .nav(n.g, n.t), title: n.t)) { row(n.t, MusicBrowser.navSymbol(n)) }
-                }
+                shelfRows
                 waitingRow
             }
             recentSection
@@ -1202,11 +1199,45 @@ struct MusicLibraryTab: View {
     }
 }
 
+enum MusicListOrder {
+    static let everything = "모든 플레이리스트"
+
+    private static func group(_ t: String) -> Int {
+        guard let c = t.unicodeScalars.first else { return 3 }
+        if (0xAC00...0xD7A3).contains(c.value) || (0x3131...0x318E).contains(c.value) { return 1 }
+        return CharacterSet.letters.contains(c) ? 2 : 3
+    }
+
+    static func sorted(_ nav: [LaptopMusic.NavItem], _ local: MusicLocal) -> [LaptopMusic.NavItem] {
+        let pinned = [everything, "즐겨찾는 노래"]
+        let all: [LaptopMusic.NavItem] = nav.filter { $0.g == "플레이리스트" }
+        var ranks: [String: Int] = [:]
+        if !local.playlists.isEmpty { for n in all { ranks[n.t] = local.rank(n.t) } }
+        return all.sorted { a, b in
+            let pa = pinned.firstIndex(of: a.t) ?? 9, pb = pinned.firstIndex(of: b.t) ?? 9
+            if pa != pb { return pa < pb }
+            let ra = ranks[a.t] ?? Int.max, rb = ranks[b.t] ?? Int.max
+            if ra != rb { return ra < rb }
+            let ga = group(a.t), gb = group(b.t)
+            if ga != gb { return ga < gb }
+            return a.t.localizedCaseInsensitiveCompare(b.t) == .orderedAscending
+        }
+    }
+}
+
 struct MusicPlaylistList: View {
     @ObservedObject private var shell = MusicShell.shared
+    @ObservedObject private var local = MusicLocal.shared
+    private let phone = PadLinkPadApp.isPhone
+
+    private var lists: [LaptopMusic.NavItem] {
+        guard phone else { return shell.nav.filter { $0.g == "플레이리스트" } }
+        return MusicListOrder.sorted(shell.nav, local).filter { $0.t != MusicListOrder.everything }
+    }
+
     var body: some View {
         List {
-            ForEach(shell.nav.filter { $0.g == "플레이리스트" }, id: \.self) { n in
+            ForEach(lists, id: \.self) { n in
                 NavigationLink(destination: MusicPageView(source: .nav(n.g, n.t), title: n.t)) {
                     HStack(spacing: 12) {
                         ZStack {
@@ -1227,8 +1258,9 @@ struct MusicPlaylistList: View {
         }
         .listStyle(.plain)
         .navigationTitle("플레이리스트")
-        .navigationBarTitleDisplayMode(.inline)
+        .musicPageTitle(wideBig: false, phoneBig: phone)
         .modifier(MusicToast())
+        .task { if phone { await MusicLocal.shared.load() } }
     }
 }
 
@@ -2447,6 +2479,7 @@ struct MusicHeader: View {
     var about: String? = nil
     var photo = true
     var tall: CGFloat? = nil
+    var bleed = false
     let play: () -> Void
     let shuffle: () -> Void
     @Environment(\.horizontalSizeClass) private var size
@@ -2645,9 +2678,20 @@ struct MusicHeader: View {
 
     private var phone: some View {
         let w = min(UIScreen.main.bounds.width * 0.652, 300)
-        let b: CGFloat = 47.7
         return VStack(spacing: 0) {
-            art.frame(width: w, height: w)
+            if !bleed { art.frame(width: w, height: w) }
+            phoneWords
+            if playable { phoneKeys.padding(.top, 12) }
+            phoneLine.padding(.top, 23)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 20)
+        .padding(.top, bleed ? 0 : -7)
+        .frame(minHeight: bleed ? UIScreen.main.bounds.width * 1.11 : nil, alignment: .bottom)
+    }
+
+    private var phoneWords: some View {
+        VStack(spacing: 0) {
             Text(title).font(.title2.weight(.bold)).multilineTextAlignment(.center)
                 .padding(.top, 22)
             if !sub.isEmpty {
@@ -2660,8 +2704,12 @@ struct MusicHeader: View {
                     .multilineTextAlignment(.center)
                     .padding(.top, 6)
             }
-            if playable {
-                HStack(spacing: 14.7) {
+        }
+    }
+
+    private var phoneKeys: some View {
+        let b: CGFloat = 47.7
+        return HStack(spacing: 14.7) {
                     if canShuffle {
                         Button(action: shuffle) {
                             Image(systemName: "shuffle").font(.system(size: 18.9, weight: .semibold)).foregroundColor(.primary)
@@ -2707,17 +2755,11 @@ struct MusicHeader: View {
                     } else if canShuffle {
                         Color.clear.frame(width: b, height: b).accessibilityHidden(true)
                     }
-                }
-                .padding(.top, 12)
-            }
-            Group {
-                if let base { Rectangle().fill(MusicWeb.lift(base, 38)).frame(height: 1) } else { Divider() }
-            }
-            .padding(.top, 23)
         }
-        .frame(maxWidth: .infinity)
-        .padding(.horizontal, 20)
-        .padding(.top, -7)
+    }
+
+    @ViewBuilder private var phoneLine: some View {
+        if let base { Rectangle().fill(MusicWeb.lift(base, 38)).frame(height: 1) } else { Divider() }
     }
 }
 

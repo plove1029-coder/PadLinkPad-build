@@ -90,6 +90,7 @@ final class LaptopMusic: ObservableObject {
         var pop: Bool?
         var u: String?
         var x: String?
+        var y: Int?
         var id: Int { i }
         var hint: String { LaptopMusic.b64("\(t)\u{1f}\(s)") }
     }
@@ -107,6 +108,8 @@ final class LaptopMusic: ObservableObject {
         let note: String?
         let head: Head?
         var cover: String?
+        var albums: [Item]?
+        var actx: String?
     }
     struct Head: Codable {
         let k: String
@@ -2744,8 +2747,9 @@ struct MusicRow: View {
     var tableWidth: CGFloat? = nil
     var part: MusicLocal.SongPart? = nil
     var album = ""
+    var low = false
 
-    private var artSize: CGFloat { padList || tableWidth != nil ? 48 : Self.art }
+    private var artSize: CGFloat { padList || low || tableWidth != nil ? 48 : Self.art }
     private var titleWidth: CGFloat? {
         guard let w = tableWidth, part != nil else { return nil }
         return w * 0.345 - MusicRowInsets.lead(true) - artSize - 24
@@ -2755,7 +2759,7 @@ struct MusicRow: View {
         let base: Font = tableWidth == nil ? .footnote : .subheadline
         return base.monospacedDigit()
     }
-    private var subText: String { padList ? (item.s.components(separatedBy: " · ").first ?? item.s) : item.s }
+    private var subText: String { padList || low ? (item.s.components(separatedBy: " · ").first ?? item.s) : item.s }
 
     private var symbol: String {
         switch item.k {
@@ -2814,7 +2818,7 @@ struct MusicRow: View {
             } else {
                 Spacer(minLength: 8)
             }
-            if let d = item.d, !d.isEmpty, !(numbered && sizeClass != .regular) {
+            if let d = item.d, !d.isEmpty, !low, !(numbered && sizeClass != .regular) {
                 Text(d).font(lengthFont).foregroundStyle(.secondary)
             }
         }
@@ -2977,10 +2981,15 @@ struct MusicItems: View {
     var cover: URL? = nil
     var by = ""
     var album = ""
+    var low = false
     private let music = LaptopMusic.shared
     @ObservedObject var local = MusicLocal.shared
     @Environment(\.horizontalSizeClass) private var sizeClass
-    private var tight: Bool { padList || tableWidth != nil }
+    private var tight: Bool { padList || low || tableWidth != nil }
+    private var lineInset: CGFloat {
+        if sizeClass != .regular, numbered || low { return 10 }
+        return tight ? 8 : 0
+    }
 
     private func act(_ item: LaptopMusic.Item, _ how: LaptopMusic.PlayHow) {
         onPick?(item)
@@ -2995,7 +3004,7 @@ struct MusicItems: View {
                 HStack(spacing: tableWidth == nil ? 12 : 0) {
                     Button { act(item,.now) } label: {
                         MusicRow(item: item, numbered: numbered && item.n != nil, padList: padList, tableWidth: tableWidth,
-                                 part: tableWidth == nil ? nil : local.songPart(item), album: album).contentShape(Rectangle())
+                                 part: tableWidth == nil ? nil : local.songPart(item), album: album, low: low).contentShape(Rectangle())
                     }
                         .buttonStyle(.plain)
                         .accessibilityHint("노트북에서 재생해요")
@@ -3011,7 +3020,7 @@ struct MusicItems: View {
                         .accessibilityLabel("\(item.t) 더 보기")
                     }
                 }
-                    .separatorEnd(inset: tight ? 8 : numbered && sizeClass != .regular ? 10 : 0)
+                    .separatorEnd(inset: lineInset)
                     .modifier(MusicRowInsets(vertical: tight ? 4 : numbered && item.n != nil ? 8 : 10))
                     .listRowSeparatorTint(padList ? Color.white.opacity(0.15) : nil)
                     .listRowBackground(rowBackground)
@@ -3045,6 +3054,56 @@ struct MusicItems: View {
     @ViewBuilder private func queueButtons(_ item: LaptopMusic.Item) -> some View {
         Button { act(item,.next) } label: { Label("바로 다음에 재생", systemImage: "text.line.first.and.arrowtriangle.forward") }
         Button { act(item,.last) } label: { QueueLastLabel() }
+    }
+}
+
+struct MusicArtistRows: View {
+    let ctx: String
+    let items: [LaptopMusic.Item]
+
+    private struct Line: Identifiable {
+        let id: Int
+        let head: String?
+        let item: LaptopMusic.Item
+    }
+    static func headID(_ i: Int) -> Int { -1 - i }
+
+    private var lines: [Line] {
+        var out: [Line] = []
+        var last: String?
+        for x in items {
+            if let h = x.x, h != last {
+                out.append(Line(id: Self.headID(x.i), head: h, item: x))
+                last = h
+            }
+            out.append(Line(id: x.i, head: nil, item: x))
+        }
+        return out
+    }
+
+    var body: some View {
+        ForEach(lines) { line in
+            if let h = line.head { head(h, first: line.item.i == items.first?.i) } else { row(line.item) }
+        }
+    }
+
+    private func head(_ name: String, first: Bool) -> some View {
+        Text(name).font(.headline)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityAddTraits(.isHeader)
+            .listRowSeparator(.hidden)
+            .listRowInsets(EdgeInsets(top: first ? 8 : 18, leading: MusicRowInsets.lead(false), bottom: 4, trailing: MusicRowInsets.lead(false)))
+    }
+
+    private func row(_ item: LaptopMusic.Item) -> some View {
+        ZStack {
+            NavigationLink(destination: MusicItemPage(ctx: ctx, item: item)) { EmptyView() }.opacity(0)
+            HStack(spacing: 12) {
+                MusicRow(item: item, low: true)
+                MusicTrailing.chevron
+            }
+        }
+        .modifier(MusicRowInsets(vertical: 4))
     }
 }
 
@@ -3848,6 +3907,96 @@ private struct WidthReader: ViewModifier {
     }
 }
 
+final class MixScroll: ObservableObject {
+    @Published var y: CGFloat? = 101
+}
+
+private struct MixFollow: View {
+    let on: Bool
+    let scroll: MixScroll
+
+    var body: some View {
+        if on {
+            GeometryReader { g in
+                let y = g.frame(in: .global).minY
+                Color.clear
+                    .onAppear { scroll.y = y }
+                    .onChange(of: y) { scroll.y = $0 }
+            }
+            .onDisappear { scroll.y = nil }
+        }
+    }
+}
+
+struct MixArt {
+    let whole: UIImage
+    let above: UIImage
+    let below: UIImage
+
+    init(_ img: UIImage) {
+        whole = img
+        above = Self.strip(img, top: true, part: 0.01)
+        below = Self.strip(img, top: false, part: 0.01)
+    }
+
+    static func strip(_ img: UIImage, top: Bool, part: CGFloat) -> UIImage {
+        guard let cg = img.cgImage else { return img }
+        let w = CGFloat(cg.width), h = CGFloat(cg.height)
+        let tall = max(1, (h * part).rounded())
+        guard let cut = cg.cropping(to: CGRect(x: 0, y: top ? 0 : h - tall, width: w, height: tall)) else { return img }
+        return UIImage(cgImage: cut)
+    }
+}
+
+private struct MixBackdrop: View {
+    let cover: URL?
+    let fill: Color
+    @ObservedObject var scroll: MixScroll
+    @State private var art: MixArt?
+
+    var body: some View {
+        GeometryReader { g in
+            if let y = scroll.y { picture(g.size.width, top: max(y - 21, -2 * g.size.width)) }
+        }
+        .clipped()
+        .task(id: cover) { await load() }
+        .accessibilityHidden(true)
+    }
+
+    private func picture(_ w: CGFloat, top: CGFloat) -> some View {
+        let up = max(top, 0)
+        return VStack(spacing: 0) {
+            if let art {
+                Image(uiImage: art.above).resizable().frame(width: w, height: up)
+                Image(uiImage: art.whole).resizable().scaledToFill().frame(width: w, height: w).clipped()
+                Image(uiImage: art.below).resizable().frame(width: w, height: 64)
+            } else {
+                Color.clear.frame(width: w, height: up + w + 64)
+            }
+        }
+        .overlay(alignment: .bottom) { fade.frame(height: w * 0.72) }
+        .offset(y: min(top, 0))
+    }
+
+    private var fade: some View {
+        LinearGradient(stops: [.init(color: fill.opacity(0), location: 0), .init(color: fill.opacity(0.75), location: 0.5),
+                               .init(color: fill, location: 0.85), .init(color: fill, location: 1)],
+                       startPoint: .top, endPoint: .bottom)
+    }
+
+    private func load() async {
+        guard let cover else { return }
+        if art == nil, let img = CoverImage.seen(cover) { art = MixArt(img) }
+        let big = URL(string: cover.absoluteString.replacingOccurrences(of: "/600x600", with: "/1200x1200")) ?? cover
+        for u in big == cover ? [cover] : [big, cover] {
+            if Task.isCancelled { return }
+            guard let res = try? await URLSession.shared.data(from: u), let img = UIImage(data: res.0) else { continue }
+            if !Task.isCancelled { art = MixArt(img) }
+            return
+        }
+    }
+}
+
 struct MusicPageView: View {
     enum Source {
         case nav(String, String)
@@ -3891,13 +4040,45 @@ struct MusicPageView: View {
     private var early: Bool { !fresh && page?.ctx == nil && !items.isEmpty }
     private var deep: Color? {
         guard scheme == .dark else { return nil }
+        if phoneMix { return mixFill }
         return wide ? MusicWeb.padDeep(web?.head?.c ?? coverHex) : MusicWeb.deep(web?.head?.c)
     }
     private var deepTop: Color? {
         guard scheme == .dark else { return nil }
+        if phoneMix { return mixFill }
         return wide ? MusicWeb.padDeep(web?.head?.c ?? coverHex) : MusicWeb.deepTop(web?.head?.c)
     }
     private var padList: Bool { wide && page?.head?.k == "playlist" }
+
+
+    private var phoneMix: Bool { !wide && page?.head?.k == "playlist" }
+    private var mixFill: Color { MusicWeb.padDeep(coverHex ?? web?.head?.c) ?? Color(white: 0.11) }
+    private var bleed: Bool {
+        guard phoneMix, scheme == .dark else { return false }
+        if #available(iOS 16.0, *) { return true }
+        return false
+    }
+    @State private var mixScroll = MixScroll()
+
+    private var shelf: String? {
+        guard case .open(let packed, _) = source, let data = Data(base64Encoded: packed), let ctx = String(data: data, encoding: .utf8),
+              !ctx.contains("\u{1e}") else { return nil }
+        let parts = ctx.components(separatedBy: "\u{1f}")
+        guard parts.count == 3, parts[0] == "N", ["보관함", "플레이리스트"].contains(parts[1]) else { return nil }
+        return parts[2]
+    }
+    private var owned: Bool { nav != nil || shelf != nil }
+
+    private var singer: LaptopMusic.Item? {
+        guard !wide, case .open(_, let x) = source, x.k == "artist", shelf == "아티스트" else { return nil }
+        return x
+    }
+    private var albums: [LaptopMusic.Item] { singer == nil ? [] : page?.albums ?? [] }
+    @State private var years: [Int: Int] = [:]
+    @State private var singerURL: String?
+    @State private var singerSought = false
+    @State private var goSinger = false
+    @State private var localMeta: String?
     private var related: [MusicWeb.Section] { (web?.sections ?? []).filter { $0.k != "list" && !$0.items.isEmpty } }
     private var shownItems: [LaptopMusic.Item] {
         guard page?.head?.k == "album" else { return items }
@@ -3947,10 +4128,11 @@ struct MusicPageView: View {
     private var allLists: Bool { nav?.g == "플레이리스트" && nav?.t == "모든 플레이리스트" }
     private var bigTitle: Bool { wide && (nav?.g == "보관함" || allLists) }
     private var barTitle: String {
-        if page?.head != nil { return "" }
+        if page?.head != nil || singer != nil { return "" }
         return wide && allLists ? "플레이리스트" : title
     }
     private var phoneList: Bool { !wide && nav?.g == "보관함" }
+    private var artistList: Bool { phoneList && nav?.t == "아티스트" && page?.head == nil }
     @State private var allWaiting: Bool?
     private var letters: [(t: String, id: Int)] {
         guard phoneList, items.first?.x != nil else { return [] }
@@ -3958,7 +4140,7 @@ struct MusicPageView: View {
         var out: [(t: String, id: Int)] = []
         for (k, it) in items.enumerated() {
             guard let x = it.x, x != out.last?.t else { continue }
-            out.append((x, items[k / n * n].i))
+            out.append((x, artistList ? MusicArtistRows.headID(it.i) : items[k / n * n].i))
         }
         return out
     }
@@ -3969,6 +4151,7 @@ struct MusicPageView: View {
     @ObservedObject private var local = MusicLocal.shared
 
     private var gridMode: Bool {
+        if !albums.isEmpty { return true }
         guard page?.head == nil, !items.isEmpty else { return false }
         let bare = wide && (allLists || nav?.t == "최근 추가된 항목")
         return items.allSatisfy { x in
@@ -3977,7 +4160,7 @@ struct MusicPageView: View {
         }
     }
 
-    private var gridGap: CGFloat { wide ? 18 : 16 }
+    private var gridGap: CGFloat { wide ? 18 : singer != nil ? 12.3 : 16 }
     private var gridCount: Int {
         guard wide else { return 2 }
         guard width > 0 else { return 5 }
@@ -3992,11 +4175,12 @@ struct MusicPageView: View {
     }
     private var gridRows: [GridRow] {
         let n = gridCount
+        let all: [LaptopMusic.Item] = albums.isEmpty ? items : albums
         var rows: [GridRow] = []
         var at = 0
-        while at < items.count {
-            let next = min(at + n, items.count)
-            rows.append(GridRow(id: items[at].i, cells: Array(items[at..<next]), blanks: n - (next - at), first: at == 0, last: next == items.count))
+        while at < all.count {
+            let next = min(at + n, all.count)
+            rows.append(GridRow(id: all[at].i, cells: Array(all[at..<next]), blanks: n - (next - at), first: at == 0, last: next == all.count))
             at = next
         }
         return rows
@@ -4028,12 +4212,13 @@ struct MusicPageView: View {
     }
 
     private func gridSub(_ x: LaptopMusic.Item) -> String {
+        if singer != nil { return (years[x.i] ?? x.y).map { "\($0)년" } ?? " " }
         guard wide, x.s.isEmpty, !allLists else { return x.s }
         return local.playlist(x.t)?.authorDisplayName ?? ""
     }
 
     @ViewBuilder private var gridDestination: some View {
-        if let t = gridTarget { MusicPageView(source: .open(page?.ctx ?? "", t), title: t.t) }
+        if let t = gridTarget { MusicPageView(source: .open((albums.isEmpty ? page?.ctx : page?.actx) ?? "", t), title: t.t) }
     }
 
     var body: some View {
@@ -4083,8 +4268,74 @@ struct MusicPageView: View {
                         problem = ""
                         Task { if !fresh { await load() } else { await more() } }
                     }
+                    .listRowBackground(deepTop.map { _ in Color.clear })
                 }
             }
+    }
+
+    @ViewBuilder private var singerHead: some View {
+        if let x = singer {
+            VStack(spacing: 0) {
+                singerPhoto(x)
+                singerName(x).padding(.top, 8)
+                MusicPlayPair(waiting: heldAll ?? allWaiting, play: { startAll(shuffle: false) }, shuffle: { startAll(shuffle: true) })
+                    .accentColor(.primary)
+                    .padding(.top, 17)
+            }
+            .frame(maxWidth: .infinity)
+            .listRowSeparator(.hidden)
+            .listRowInsets(EdgeInsets(top: 11, leading: MusicRowInsets.lead(false), bottom: 16, trailing: MusicRowInsets.lead(false)))
+        }
+    }
+
+    private func singerPhoto(_ x: LaptopMusic.Item) -> some View {
+        ZStack {
+            Color(.tertiarySystemFill)
+            if let u = Self.bigCover(x.a) {
+                CoverImage(url: u, small: x.a.flatMap { URL(string: $0) })
+            } else {
+                Image(systemName: "music.mic").font(.title).foregroundStyle(.secondary)
+            }
+        }
+        .frame(width: 88, height: 88)
+        .clipShape(Circle())
+        .accessibilityHidden(true)
+    }
+
+    private func singerName(_ x: LaptopMusic.Item) -> some View {
+        Button { goSinger = true } label: {
+            HStack(spacing: 6) {
+                Text(x.t).font(.title.weight(.bold)).foregroundColor(.primary).lineLimit(1).minimumScaleFactor(0.7)
+                if singerURL != nil || !singerSought {
+                    Image(systemName: "chevron.right").font(.body.weight(.semibold)).foregroundColor(.secondary)
+                        .opacity(singerURL == nil ? 0 : 1)
+                        .accessibilityHidden(true)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(singerURL == nil)
+        .accessibilityHint(singerURL == nil ? "" : "아티스트 열기")
+        .background(NavigationLink(destination: singerPage, isActive: $goSinger) { EmptyView() }.hidden())
+    }
+
+    @ViewBuilder private var singerPage: some View {
+        if let u = singerURL { MusicWebPage(url: u, title: title) }
+    }
+
+    private func findSinger() async {
+        guard let x = singer, singerURL == nil else { return }
+        let r = try? await music.call("FIND \(LaptopMusic.b64(x.t))", LaptopMusic.Page.self)
+        guard !Task.isCancelled else { return }
+        singerURL = (r?.items ?? []).first { $0.k == "artist" && $0.u != nil && MusicLocal.key($0.t) == MusicLocal.key(x.t) }?.u
+        singerSought = true
+    }
+
+    private func findYears() async {
+        guard let x = singer, !albums.isEmpty, years.isEmpty else { return }
+        await MusicLocal.shared.load()
+        years = await MusicLocal.years(of: albums, by: x.t)
     }
 
     private var mainSection: some View {
@@ -4092,6 +4343,7 @@ struct MusicPageView: View {
                 if let p = page, let h = p.head {
                     header(p, h)
                 }
+                singerHead
                 openingRow
                 itemRows
                 moreRow
@@ -4109,6 +4361,8 @@ struct MusicPageView: View {
                             ProgressView().frame(minWidth: 28)
                             Text("노트북 Apple Music에서 여는 중").font(.subheadline)
                         }
+                        .listRowSeparator(deepTop == nil ? .automatic : .hidden)
+                        .listRowBackground(deepTop.map { _ in Color.clear })
                     }
                 }
     }
@@ -4116,6 +4370,8 @@ struct MusicPageView: View {
     @ViewBuilder private var itemRows: some View {
                 if gridMode {
                     ForEach(gridRows) { row in gridLine(row) }
+                } else if artistList {
+                    MusicArtistRows(ctx: page?.ctx ?? "", items: items)
                 } else {
                     songRows
                 }
@@ -4129,11 +4385,11 @@ struct MusicPageView: View {
         let hideLast: Bool = !footer.isEmpty && end
         let keep: ((LaptopMusic.Item, LaptopMusic.PlayHow) -> Void)? = early ? { hold($0, $1) } : nil
         return MusicItems(ctx: ctx, items: shownItems, numbered: numbered, rowBackground: back, hideLastLine: hideLast, padList: padList,
-                          tableWidth: tableWidth, hold: keep, waiting: held?.item.i, cover: cover, by: headArtist, album: album)
+                          tableWidth: tableWidth, hold: keep, waiting: held?.item.i, cover: cover, by: headArtist, album: album, low: phoneMix)
     }
 
     @ViewBuilder private var moreRow: some View {
-                if (fresh || early && page?.head?.k != "album") && !end && problem.isEmpty {
+                if (fresh || early && page?.head?.k != "album") && !end && problem.isEmpty && albums.isEmpty {
                     HStack(spacing: 12) {
                         ProgressView().frame(minWidth: 28)
                         Text("더 불러오는 중").font(.subheadline).foregroundStyle(.secondary)
@@ -4199,6 +4455,7 @@ struct MusicPageView: View {
         .listStyle(.plain)
         .background(NavigationLink(destination: gridDestination, isActive: $gridGo) { EmptyView() }.hidden())
         .hideListBackground(deepTop != nil)
+        .background { if bleed { MixBackdrop(cover: cover, fill: mixFill, scroll: mixScroll).ignoresSafeArea() } }
         .background((deepTop ?? Color.clear).ignoresSafeArea().modifier(SidebarExtend(on: padList)))
         .background((deepTop ?? Color.clear).ignoresSafeArea())
         .sheet(item: Binding(get: { shareURL.map { ShareItem(url: $0) } }, set: { if $0 == nil { shareURL = nil } })) { s in
@@ -4207,7 +4464,7 @@ struct MusicPageView: View {
     }
 
     @ViewBuilder private var barButtons: some View {
-                if let p = page, p.head == nil, p.all == true, !phoneList {
+                if let p = page, p.head == nil, p.all == true, !phoneList, singer == nil {
                     Button { music.playAll(ctx: p.ctx ?? "", shuffle: false, first: items.first { $0.k == "song" }, cover: cover) } label: { Image(systemName: "play.fill") }
                         .accessibilityLabel("재생")
                     Button { music.playAll(ctx: p.ctx ?? "", shuffle: true) } label: { Image(systemName: "shuffle") }
@@ -4301,6 +4558,7 @@ struct MusicPageView: View {
         if web == nil, page?.head?.k == "album" { Task { await findWeb() } }
         if page == nil || items.isEmpty || cover == nil, let name = listName { preview(name) }
         if page?.ctx == nil, page?.head?.k == "album", items.isEmpty, case .open(_, let item) = source { previewAlbum(item) }
+        if singer != nil { Task { await findSinger() } }
         let cmd: String
         switch source {
         case .nav(let g, let t): cmd = "NAV \(LaptopMusic.b64("\(g)\u{1f}\(t)")) later"
@@ -4324,6 +4582,8 @@ struct MusicPageView: View {
                 end = r.end ?? false
                 Task { await remember() }
                 Task { await applyLocal() }
+                if singer != nil { Task { await findYears() } }
+                if phoneMix { Task { await paint() } }
                 Task { playHeld() }
             } else { held = nil; heldAll = nil; problem = r.note ?? "열 수 없어요" }
         } catch {
@@ -4362,16 +4622,21 @@ struct MusicPageView: View {
         Task { await paint() }
         Task {
             await applyLocal()
+            await MusicLocal.shared.load()
             guard !fresh, items.isEmpty, let p = MusicLocal.shared.playlist(name) else { return }
             let rows = await MusicLocal.rows(of: p)
             guard !fresh, items.isEmpty else { return }
             items = rows
-            await applyLocal()
+            if wide { await applyLocal(); return }
+            let done = await MusicLocal.enrich(rows, with: p, pixels: 144)
+            if !fresh { items = done }
         }
     }
 
     private func previewAlbum(_ item: LaptopMusic.Item) {
         Task {
+            await MusicLocal.shared.load()
+            if !wide, shelf != nil { localMeta = await MusicLocal.meta(ofAlbum: item.t, by: item.s) }
             guard let rows = await MusicLocal.rows(ofAlbum: item.t, by: item.s, whole: item.k != "other") else { return }
             guard !fresh, items.isEmpty else { return }
             items = rows
@@ -4379,8 +4644,8 @@ struct MusicPageView: View {
     }
 
     private func paint() async {
-        guard coverHex == nil, wide, let u = cover, let res = try? await URLSession.shared.data(from: u), let img = UIImage(data: res.0) else { return }
-        coverHex = MusicWeb.averageHex(img)
+        guard coverHex == nil, wide || phoneMix, let u = cover, let res = try? await URLSession.shared.data(from: u), let img = UIImage(data: res.0) else { return }
+        coverHex = MusicWeb.averageHex(wide ? img : MixArt.strip(img, top: false, part: 0.2))
     }
 
     private var headArtist: String { page?.head?.k == "album" ? page?.head?.s ?? "" : "" }
@@ -4432,7 +4697,8 @@ struct MusicPageView: View {
             if y.a?.hasPrefix("data:") == true { y.a = nil }
             return y
         }
-        let bare = LaptopMusic.Page(ok: true, ctx: p.ctx, title: p.title, all: p.all, end: p.end, items: nil, note: nil, head: p.head)
+        let bare = LaptopMusic.Page(ok: true, ctx: p.ctx, title: p.title, all: p.all, end: p.end, items: nil, note: nil, head: p.head,
+                                    albums: p.albums, actx: p.actx)
         let big = cover?.absoluteString
         await MusicPageCache.shared.put(source.key, .init(page: bare, items: first, cover: big?.hasPrefix("data:") == true ? nil : big, coverHex: coverHex, url: webURL, at: Date()))
     }
@@ -4518,6 +4784,7 @@ struct MusicPageView: View {
 
     private func headMeta(_ h: LaptopMusic.Head) -> String {
         guard h.m.isEmpty, h.k == "album" || h.k == "playlist" else { return released(h.m, h) }
+        if !wide, h.k == "album", shelf != nil, !fresh { return released(localMeta ?? "", h) }
         return released((h.k == "playlist" ? localNote : nil) ?? web?.head?.m ?? "", h)
     }
 
@@ -4537,11 +4804,13 @@ struct MusicPageView: View {
         MusicHeader(kind: h.k, title: localName ?? h.t, sub: web?.head?.s ?? localAuthor ?? h.s, meta: headMeta(h), cover: cover, small: smallCover,
                     holdMeta: h.k == "album", playable: p.all == true || p.ctx == nil,
                     badge: web?.head?.b, ink: deep,
-                    add: { await music.addToLibrary(ctx: p.ctx ?? "") },
+                    add: owned ? nil : { () async -> Bool in await music.addToLibrary(ctx: p.ctx ?? "") },
                     opening: p.ctx == nil, waiting: heldAll,
                     people: h.k == "album" ? web?.head?.l ?? [] : [],
+                    bleed: bleed,
                     play: { startAll(shuffle: false) },
                     shuffle: { startAll(shuffle: true) })
+            .background(MixFollow(on: bleed, scroll: mixScroll))
             .listRowBackground(Color.clear)
             .listRowSeparator(.hidden)
             .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
